@@ -1,0 +1,19 @@
+[package]
+name = "blockora"
+description = "Graybox-Welten für Godot, Unity und Unreal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["std", "async_executor", "multi_threaded", "bevy_asset", "bevy_log", "bevy_winit", "bevy_window", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_light", "bevy_mesh", "bevy_camera", "bevy_color", "bevy_shader", "bevy_material", "bevy_image", "bevy_gizmos", "bevy_gizmos_render", "png", "x11", "wayland", "mouse", "keyboard", "reflect_auto_register", "zstd_rust"] }
+bevy_egui = { version = "0.43.2", default-features = false, features = ["manage_clipboard", "render"] }
+glam.workspace = true
+blockora-core.workspace = true
+blockora-export.workspace = true
+rapier3d = "0.36"
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

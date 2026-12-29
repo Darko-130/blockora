@@ -1,0 +1,81 @@
+# Blockora
+
+[English](README.md) | **Deutsch**
+
+Desktop-App für Linux, um 3D-Welten schnell als Graybox (Blockout) zu bauen und in
+Godot 4, Unity und Unreal Engine 5 weiterzuverwenden. 1 Einheit = 1 Meter.
+
+![Editor mit Insel, Berg, See, Lava, Loch und Brücke](docs/editor.png)
+
+## Starten
+
+Das AppImage gibt es unter [Releases](../../releases).
+
+```sh
+chmod +x Blockora-x86_64.AppImage
+./Blockora-x86_64.AppImage
+```
+
+Für 64-Bit-ARM (Raspberry Pi 5, ARM-Laptops) gibt es `Blockora-aarch64.AppImage`, bisher nur in einer Emulation getestet.
+
+Nötig ist nur ein Vulkan-Grafiktreiber. Ohne FUSE:
+`./Blockora-x86_64.AppImage --appimage-extract-and-run`.
+
+## In 5 Minuten zur Insel
+
+1. **Insel** wählen (Umschalt + 7) und in die Mitte klicken. Das Meer entsteht gleich mit.
+2. **Berg** (Umschalt + 1) auf die Insel klicken.
+3. **Tal** (Umschalt + 3): Länge und Breite verkleinern, dann klicken und in die Talrichtung ziehen.
+4. **Wasser** (Alt + 1) im Tal aufziehen. Senken werden gefüllt, sonst liegt es knapp über dem Boden; die Höhe lässt sich rechts ändern. Das ist der See.
+5. **Lava** (Alt + 2) an anderer Stelle aufziehen.
+6. **Loch** (7) in den Hang schneiden.
+7. **Testen** (F5) und durch die Welt laufen, Esc beendet.
+8. **Exportieren** (Strg + E), Godot 4 wählen, GLB in den Projektordner legen.
+
+Alle Tastenkürzel stehen in [SHORTCUTS.md](SHORTCUTS.md). F1 zeigt sie in der App.
+
+![Testmodus in Ego-Sicht](docs/test-mode.png)
+
+## Export
+
+| | GLB | Heightmap | Lochmaske |
+|---|---|---|---|
+| Godot 4 | Terrain, Eis und Objekte mit `-col`, Flüssigkeiten ohne | nicht nötig | PNG, 1 px = 1 m |
+| Unity | ohne `-col` | RAW, 16 Bit, 2ⁿ+1 | PNG, Terrain-Holes-Auflösung |
+| Unreal 5 | ohne `-col` | PNG, 16 Bit, z. B. 1009 oder 2017 | PNG, Landscape-Auflösung |
+
+Jeder Export enthält eine `IMPORT.md` mit den konkreten Zahlen für die jeweilige Engine.
+
+Der Godot-Export ist in Godot 4.7.1 geprüft. Die Exporte für Unity und Unreal sind dort noch nicht getestet.
+
+## Dateien
+
+- Projekte: `*.blockora`, werden atomar gespeichert
+- Einstellungen: `~/.config/blockora/settings.json`
+- Autosave: `~/.local/share/blockora/autosave/`, wird nach einem Absturz beim Start angeboten
+
+## Entwickeln
+
+| Crate | Inhalt |
+|---|---|
+| `crates/core` | Terrain, Pinsel, Landschaftsformen, Objekte, Flächen, Generator, Undo, Projektdatei |
+| `crates/export` | GLB, Heightmaps, Masken, Importanleitungen |
+| `crates/app` | Bevy-Ansicht, egui-Oberfläche, Testmodus mit Rapier |
+
+`core` und `export` hängen nicht von Bevy ab.
+
+```sh
+cargo run --release -p blockora                  # starten
+cargo test --workspace                           # Tests
+cargo lint                                       # clippy, Warnungen sind Fehler
+GODOT=/pfad/zu/godot tests/godot/run.sh          # Export im echten Godot prüfen
+packaging/build-appimage.sh                      # AppImage nach dist/, mit `aarch64` für ARM
+```
+
+Zum Bauen braucht es unter Debian/Ubuntu `libwayland-dev libxkbcommon-dev pkg-config`.
+
+## Lizenzen
+
+Schrift Inter: SIL Open Font License 1.1 (`crates/app/assets/fonts`). Die Lizenztexte aller
+eingebauten Rust-Bibliotheken liegen im AppImage unter `usr/share/licenses` (erzeugt von
+`packaging/licenses.py`).

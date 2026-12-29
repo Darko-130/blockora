@@ -1,0 +1,53 @@
+name: Bug report / Fehler melden
+description: Something does not work. / Etwas funktioniert nicht.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / Was ist passiert?
+      description: What did you expect instead? Screenshots help. / Was hast du stattdessen erwartet? Screenshots helfen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / Schritte zum Nachstellen
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `./Blockora-x86_64.AppImage --version` / Ausgabe dieses Befehls
+    validations:
+      required: true
+  - type: dropdown
+    id: arch
+    attributes:
+      label: File / Datei
+      options: [x86_64 (PC), aarch64 (ARM), Built from source / Selbst gebaut]
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Distribution, X11 or Wayland, graphics card and driver / Distribution, X11 oder Wayland, Grafikkarte und Treiber
+      placeholder: Ubuntu 24.04, Wayland, Radeon RX 6600, Mesa 25.0
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Engine (for export problems / bei Exportproblemen)
+      options: [Godot 4, Unity, Unreal Engine 5]
+  - type: textarea
+    id: log
+    attributes:
+      label: Terminal output / Ausgabe im Terminal
+      render: text

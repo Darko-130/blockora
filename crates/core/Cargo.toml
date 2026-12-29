@@ -1,0 +1,18 @@
+[package]
+name = "blockora-core"
+description = "Terrain, Objekte, Flächen, Undo und Projektdateien (ohne Bevy)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+flate2 = "1"
+glam.workspace = true
+rayon = "1"
+rmp-serde = "1"
+serde.workspace = true
+serde_bytes = "0.11"
+thiserror.workspace = true
+
+[lints]
+workspace = true

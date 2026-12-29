@@ -1,0 +1,13 @@
+#!/bin/sh
+# Gibt Ordner der Reserve-Bibliotheken aus, die dem System fehlen.
+# Aufbau: fallback/<libname>/<Dateien>
+cache="$( (ldconfig -p || /sbin/ldconfig -p) 2>/dev/null)"
+out=""
+for dir in "$1"/*/; do
+    lib="$(basename "$dir")"
+    case "$cache" in
+        *"$lib"*) ;;
+        *) out="$out${out:+:}${dir%/}" ;;
+    esac
+done
+printf '%s' "$out"

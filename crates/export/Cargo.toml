@@ -1,0 +1,21 @@
+[package]
+name = "blockora-export"
+description = "Export nach Godot, Unity und Unreal (ohne Bevy)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+glam.workspace = true
+gltf-json = { version = "1.4", features = ["names", "extras"] }
+blockora-core.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+gltf = { version = "1.4", default-features = false, features = ["names", "extras", "utils"] }
+
+[lints]
+workspace = true

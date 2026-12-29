@@ -1,0 +1,6 @@
+#!/bin/sh
+# Mitgelieferte Bibliotheken dienen nur als Reserve: Was das System hat, geht
+# vor, damit Grafiktreiber und Fenstersystem zusammenpassen.
+here="$(dirname "$(readlink -f "$0")")"
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$("$here/usr/bin/missing-libs" "$here/usr/lib/fallback")"
+exec "$here/usr/bin/blockora" "$@"

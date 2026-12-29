@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Blockora
+GenericName=Graybox World Builder
+GenericName[de]=Graybox-Welteneditor
+Comment=Build 3D blockout worlds for Godot, Unity and Unreal
+Comment[de]=3D-Welten als Graybox bauen, für Godot, Unity und Unreal
+Exec=blockora %f
+Icon=blockora
+Terminal=false
+Categories=Graphics;3DGraphics;Development;
+MimeType=application/x-blockora;
+StartupWMClass=blockora
