@@ -16,6 +16,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     valley.apply(t, Vec2::new(-90.0, 0.0));
     let hole = Brush { kind: BrushKind::CutHole, radius: 6.0, strength: 1.0, softness: 0.0, target: 0.0, seed: 0 };
     hole.stroke(t, Vec2::new(0.0, 100.0), Vec2::new(0.0, 100.0), 0.0);
+    // Fluss vom Berg ins Meer und ein zugefrorener See, beide samt Bett.
+    let river = River::default();
+    w.surfaces.insert(1, Surface::new(SurfaceKind::Water, Vec3::ZERO, Vec2::splat(1024.0)));
+    let line = river.line(&w, &[Vec2::new(170.0, 0.0), Vec2::new(220.0, 80.0), Vec2::new(330.0, 100.0)]);
+    river.apply(&mut w.terrain, &line);
+    w.surfaces.extend(river.surface(SurfaceKind::Water, &line).map(|s| (40, s)));
+    let frozen = Lake { variation: 0.0, ..Lake::large() };
+    let middle = Vec2::new(-60.0, 160.0);
+    w.surfaces.extend(frozen.surface(&w.terrain, SurfaceKind::Ice, middle).map(|s| (41, s)));
+    println!("EIS {} {} {}", middle.x, middle.y, frozen.level(&w.terrain, middle));
+    frozen.apply(&mut w.terrain, middle);
     let land = w.terrain.clone();
     let ground = |x: f32, z: f32| land.sample(x, z);
     let at = |x: f32, z: f32, up: f32| Vec3::new(x, ground(x, z) + up, z);

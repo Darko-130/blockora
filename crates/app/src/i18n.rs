@@ -1,8 +1,9 @@
 //! Zweisprachige Texte. Jeder Text steht einmal als `"Deutsch|English"` im
 //! Code, eine fehlende Übersetzung fällt dadurch sofort auf.
 
+use crate::editor::Body;
 use blockora_core::project::ProjectError;
-use blockora_core::{BrushKind, LandformKind, MarkerKind, ObjectKind, SurfaceKind};
+use blockora_core::{BrushKind, LandformKind, MarkerKind, ObjectKind, Surface, SurfaceKind, SurfaceShape};
 use blockora_export::{ExportError, import::ImportError};
 use serde::{Deserialize, Serialize};
 
@@ -125,6 +126,29 @@ pub fn surface(k: SurfaceKind) -> &'static str {
         SurfaceKind::Swamp => "Sumpf|Swamp",
         SurfaceKind::Ice => "Eis|Ice",
     }
+}
+
+pub const RIVER: &str = "Fluss|River";
+pub const LAKE: &str = "See|Lake";
+pub const POND: &str = "Teich|Pond";
+pub const SEA: &str = "Meer|Sea";
+pub const FILL: &str = "Senke füllen|Fill basin";
+
+pub fn body(b: Body) -> &'static str {
+    match b {
+        Body::River => RIVER,
+        Body::Lake => LAKE,
+        Body::Pond => POND,
+        Body::Sea => SEA,
+        Body::Fill => "Senke|Basin",
+        Body::Area => "Fläche|Area",
+    }
+}
+
+/// Name einer gesetzten Fläche, bei Flüssen mit Zusatz.
+pub fn surface_name(lang: Lang, s: &Surface) -> String {
+    let kind = lang.t(surface(s.kind));
+    if s.shape == SurfaceShape::River { format!("{kind} · {}", lang.t(RIVER)) } else { kind.to_owned() }
 }
 
 pub fn object(k: ObjectKind) -> &'static str {

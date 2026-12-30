@@ -13,7 +13,8 @@ shape, scale and playability, not finished graphics. 1 unit = 1 metre.
 - **Terrain:** raise, lower, smooth, flatten, ramp and noise brushes
 - **Landforms in one click:** mountain, hill, valley, canyon, crater, plateau, island, riverbed
 - **Real holes** in the terrain, in the collision too
-- **Surfaces:** water, lava, swamp and ice with height, colour and type tag
+- **Rivers, lakes, ponds and seas** that dig their own bed, banks and beaches ([guide](docs/water.md))
+- **Surfaces:** water, lava, swamp and ice, each with its own behaviour in test mode
 - **Graybox objects:** cube, ramp, stairs, cylinder, wall, arch, bridge, with grid snapping
 - **Groups:** select several elements, move, rotate, scale and copy them together
 - **Your own prefabs:** save a house or tower once and place it in every project
@@ -26,6 +27,8 @@ shape, scale and playability, not finished graphics. 1 unit = 1 metre.
 - **Test mode:** walk through your world as a 1.80 m tall character
 - **Undo for everything**, autosave and recovery after a crash
 - Interface in English and German
+
+![River from a mountain through a lake into the sea](docs/water.png)
 
 ## Download
 
@@ -49,8 +52,8 @@ You only need a Vulkan graphics driver. It runs on X11 and Wayland. Without FUSE
 1. Pick **Island** (Shift + 7) and click in the middle. The sea is added for you.
 2. Click a **Mountain** (Shift + 1) onto the island.
 3. **Valley** (Shift + 3): reduce length and width, then click and drag in its direction.
-4. Drag out **Water** (Alt + 1) in the valley. It fills basins; otherwise it sits just above the ground.
-5. Drag out **Lava** (Alt + 2) somewhere else.
+4. **Water** (Alt + 1): choose **Lake** on the right and click into the valley. Then choose **River**, click points from the mountain to the lake and press Enter.
+5. **Lava** (Alt + 2): choose **Pond** and click somewhere else.
 6. Cut a **Hole** (7) into the slope.
 7. Press **Test** (F5) and walk around. Esc returns to the editor.
 8. **Export** (Ctrl + E), choose Godot 4 and put the GLB into your project folder.

@@ -10,8 +10,9 @@ use blockora_core::element::{base, bounds};
 use blockora_core::landform::SEABED_DEPTH;
 use blockora_core::object::{MAX_SIZE, MIN_SIZE};
 use blockora_core::{
-    BrushKind, Document, Element, ElementId, GeneratorParams, GrayObject, Landform, LandformKind, Marker, MarkerKind,
-    Motion, ObjectKind, Prefab, Road, Surface, SurfaceKind, SurfaceShape, World, generator, prefab, project,
+    BrushKind, Coast, Document, Element, ElementId, GeneratorParams, GrayObject, GridRect, Lake, Landform,
+    LandformKind, Marker, MarkerKind, Motion, ObjectKind, Prefab, River, Road, Sea, Surface, SurfaceKind, SurfaceShape,
+    Terrain, World, generator, prefab, project, water,
 };
 use blockora_export::import::{self, Placement, Source};
 use blockora_export::{Engine, ExportOptions, live};
@@ -109,9 +110,23 @@ pub struct Toast {
     pub since: Instant,
 }
 
+/// Was das Flächen-Werkzeug anlegt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Body {
+    River,
+    Lake,
+    Pond,
+    Sea,
+    /// Vorhandene Senke bis zum Überlauf füllen.
+    Fill,
+    /// Ebene Fläche, das Gelände bleibt unverändert.
+    Area,
+}
+
 /// Vorgaben für neue Flächen, je Typ.
 #[derive(Clone)]
 pub struct SurfacePreset {
+    pub body: Body,
     pub shape: SurfaceShape,
     pub offset: f32,
     pub color: [u8; 3],
@@ -171,9 +186,13 @@ pub struct Editor {
     pub selection: BTreeSet<ElementId>,
     /// Zustand der Auswahl beim Anfassen eines Griffs.
     pub grabbed: Vec<(ElementId, Element)>,
-    /// Gesetzte Punkte des Wegs, der gerade entsteht.
+    /// Gesetzte Punkte des Wegs oder Flusses, der gerade entsteht.
     pub road_points: Vec<Vec2>,
     pub road: Road,
+    pub river: River,
+    pub lake: Lake,
+    pub pond: Lake,
+    pub sea: Sea,
     pub measured: Option<(Vec3, Vec3)>,
     /// Namen der gespeicherten Bausteine und der gerade gewählte.
     pub prefabs: Vec<String>,
@@ -233,6 +252,7 @@ impl Editor {
             surface_presets: SurfaceKind::ALL
                 .into_iter()
                 .map(|k| SurfacePreset {
+                    body: Body::Lake,
                     shape: SurfaceShape::Ellipse,
                     offset: if k == SurfaceKind::Water { 1.0 } else { 0.3 },
                     color: k.default_color(),
@@ -247,6 +267,10 @@ impl Editor {
             grabbed: Vec::new(),
             road_points: Vec::new(),
             road: Road::default(),
+            river: River::default(),
+            lake: Lake::large(),
+            pond: Lake::pond(),
+            sea: Sea::default(),
             measured: None,
             prefabs: list_prefabs(),
             prefab: None,
@@ -525,6 +549,100 @@ impl Editor {
         }
     }
 
+    /// Weg und Fluss entstehen aus einzeln angeklickten Punkten.
+    pub fn draws_path(&self) -> bool {
+        match self.tool {
+            Tool::Road => true,
+            Tool::Surface(k) => self.surface_presets[k as usize].body == Body::River,
+            _ => false,
+        }
+    }
+
+    pub fn finish_path(&mut self) {
+        match self.tool {
+            Tool::Surface(k) => {
+                if let Some(id) = self.finish_river(k) {
+                    self.set_tool(Tool::Select);
+                    self.selection = [id].into();
+                }
+            }
+            _ => self.finish_road(),
+        }
+    }
+
+    fn finish_river(&mut self, kind: SurfaceKind) -> Option<ElementId> {
+        let points = std::mem::take(&mut self.road_points);
+        let id = self.add_river(kind, self.river, &points)?;
+        self.river.seed = self.next_seed(self.river.seed);
+        Some(id)
+    }
+
+    /// Gräbt einen Fluss durch `points`.
+    pub fn add_river(&mut self, kind: SurfaceKind, river: River, points: &[Vec2]) -> Option<ElementId> {
+        let line = river.line(self.doc.world(), points);
+        let rect = river.affected(self.doc.terrain(), &line)?;
+        let s = self.styled(river.surface(kind, &line)?);
+        Some(self.place_water(crate::i18n::RIVER, rect, |t| river.apply(t, &line), s))
+    }
+
+    pub fn next_seed(&self, seed: u32) -> u32 {
+        if self.vary_forms { seed.wrapping_add(1) } else { seed }
+    }
+
+    /// Farbe und Tag nach den Vorgaben des Werkzeugs.
+    fn styled(&self, mut s: Surface) -> Surface {
+        let p = &self.surface_presets[s.kind as usize];
+        (s.color, s.tag) = (p.color, p.tag.clone());
+        s
+    }
+
+    /// Gelände und Fläche in einem Schritt.
+    fn place_water(
+        &mut self,
+        label: &'static str,
+        rect: GridRect,
+        dig: impl FnOnce(&mut Terrain),
+        s: Surface,
+    ) -> ElementId {
+        self.doc.begin(label);
+        self.doc.edit_terrain(rect, dig);
+        let id = self.doc.add_surface(s);
+        self.doc.commit();
+        ElementId::Surface(id)
+    }
+
+    /// See oder Teich mit der Mitte bei `at`.
+    pub fn place_lake(&mut self, kind: SurfaceKind, lake: Lake, at: Vec2) -> Option<ElementId> {
+        let t = self.doc.terrain();
+        let s = self.styled(lake.surface(t, kind, at)?);
+        let rect = lake.affected(t, at)?;
+        Some(self.place_water(crate::i18n::LAKE, rect, |t| lake.apply(t, at), s))
+    }
+
+    /// Küste bei `at`, das Meer liegt in Richtung `out`.
+    pub fn place_sea(&mut self, kind: SurfaceKind, sea: Sea, at: Vec2, out: Vec2) -> Option<ElementId> {
+        let level = self.doc.terrain().sample(at.x, at.y) - sea.below;
+        let coast = Coast { at, out, level };
+        self.doc.begin(crate::i18n::SEA);
+        let rect = self.doc.terrain().full_rect();
+        self.doc.edit_terrain(rect, |t| sea.apply(t, &coast));
+        let Some(s) = sea.surface(self.doc.terrain(), kind, &coast) else {
+            self.doc.cancel();
+            return None;
+        };
+        let id = self.doc.add_surface(self.styled(s));
+        self.doc.commit();
+        Some(ElementId::Surface(id))
+    }
+
+    pub fn fill_basin(&mut self, kind: SurfaceKind, at: Vec2) -> Option<ElementId> {
+        let s = self.styled(water::fill(self.doc.terrain(), kind, at)?);
+        self.doc.begin(crate::i18n::FILL);
+        let id = self.doc.add_surface(s);
+        self.doc.commit();
+        Some(ElementId::Surface(id))
+    }
+
     pub fn pending_marker(&self, kind: MarkerKind, at: Vec3) -> Marker {
         let mut m = Marker::new(kind, at);
         m.yaw = self.object_yaw;
@@ -749,11 +867,15 @@ impl Editor {
         let cells = new.cells();
         self.doc.edit_terrain(rect, |t| *t = new);
         let world = self.doc.world();
-        // Das alte Meer wird immer ersetzt, alles Übrige nur auf Wunsch.
+        // Meer, Seen und Flüsse passen nur zum alten Gelände, alles Übrige bleibt auf Wunsch.
         let old: Vec<u32> = world
             .surfaces
             .iter()
-            .filter(|(_, s)| clear || (s.kind == SurfaceKind::Water && s.size.min_element() >= cells as f32))
+            .filter(|(_, s)| {
+                clear
+                    || matches!(s.shape, SurfaceShape::Outline | SurfaceShape::River)
+                    || (s.kind == SurfaceKind::Water && s.size.min_element() >= cells as f32)
+            })
             .map(|(id, _)| *id)
             .collect();
         let objects: Vec<u32> = if clear { world.objects.keys().copied().collect() } else { Vec::new() };

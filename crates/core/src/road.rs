@@ -24,28 +24,9 @@ impl Road {
     /// Mittellinie mit etwa einem Punkt pro Meter. Anfang und Ende bleiben auf
     /// dem Boden, dazwischen gleicht die Höhe Buckel und Senken aus.
     pub fn line(&self, t: &Terrain, points: &[Vec2]) -> Vec<Vec3> {
-        let mut flat: Vec<Vec2> = Vec::new();
-        for i in 1..points.len() {
-            let (b, c) = (points[i - 1], points[i]);
-            let len = b.distance(c);
-            if len < 0.01 {
-                continue;
-            }
-            let a = if i > 1 { points[i - 2] } else { b * 2.0 - c };
-            let d = points.get(i + 1).copied().unwrap_or(c * 2.0 - b);
-            // Tangenten auf die Streckenlänge begrenzt, damit enge Punkte keine Schleifen werfen.
-            let tangent = |p: Vec2, q: Vec2| ((q - p) * 0.5).clamp_length_max(len);
-            let (tb, tc) = (tangent(a, c), tangent(b, d));
-            let n = (len.ceil() as usize).clamp(1, 4000);
-            flat.extend((0..n).map(|k| {
-                let s = k as f32 / n as f32;
-                let (s2, s3) = (s * s, s * s * s);
-                b * (2.0 * s3 - 3.0 * s2 + 1.0) + tb * (s3 - 2.0 * s2 + s) + c * (3.0 * s2 - 2.0 * s3) + tc * (s3 - s2)
-            }));
-        }
-        match points.last() {
-            Some(last) if !flat.is_empty() => flat.push(*last),
-            _ => return Vec::new(),
+        let flat = curve(points);
+        if flat.is_empty() {
+            return Vec::new();
         }
         let mut h: Vec<f32> = flat.iter().map(|p| t.sample(p.x, p.y)).collect();
         for _ in 0..2 {
@@ -104,6 +85,34 @@ impl Road {
             }
         }
     }
+}
+
+/// Glatte Kurve durch alle Punkte, etwa ein Punkt pro Meter.
+pub(crate) fn curve(points: &[Vec2]) -> Vec<Vec2> {
+    let mut flat: Vec<Vec2> = Vec::new();
+    for i in 1..points.len() {
+        let (b, c) = (points[i - 1], points[i]);
+        let len = b.distance(c);
+        if len < 0.01 {
+            continue;
+        }
+        let a = if i > 1 { points[i - 2] } else { b * 2.0 - c };
+        let d = points.get(i + 1).copied().unwrap_or(c * 2.0 - b);
+        // Tangenten auf die Streckenlänge begrenzt, damit enge Punkte keine Schleifen werfen.
+        let tangent = |p: Vec2, q: Vec2| ((q - p) * 0.5).clamp_length_max(len);
+        let (tb, tc) = (tangent(a, c), tangent(b, d));
+        let n = (len.ceil() as usize).clamp(1, 4000);
+        flat.extend((0..n).map(|k| {
+            let s = k as f32 / n as f32;
+            let (s2, s3) = (s * s, s * s * s);
+            b * (2.0 * s3 - 3.0 * s2 + 1.0) + tb * (s3 - 2.0 * s2 + s) + c * (3.0 * s2 - 2.0 * s3) + tc * (s3 - s2)
+        }));
+    }
+    match points.last() {
+        Some(last) if !flat.is_empty() => flat.push(*last),
+        _ => return Vec::new(),
+    }
+    flat
 }
 
 /// Länge in Metern und größte Steigung in Grad.

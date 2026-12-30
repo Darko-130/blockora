@@ -10,8 +10,8 @@ use crate::settings::Settings;
 use blockora_core::element::yaw_of;
 use blockora_core::terrain::WORLD_SIZES;
 use blockora_core::{
-    Brush, BrushKind, Element, ElementId, GeneratorParams, GrayObject, Landform, LandformKind, Marker, MarkerKind,
-    ObjectKind, Road, Surface, SurfaceKind, SurfaceShape, Terrain, World, project, road,
+    Brush, BrushKind, Coast, Element, ElementId, GeneratorParams, GrayObject, Lake, Landform, LandformKind, Marker,
+    MarkerKind, ObjectKind, River, Road, Sea, Surface, SurfaceKind, SurfaceShape, Terrain, World, project, road,
 };
 use blockora_export::{Engine, ExportOptions};
 use glam::{Quat, Vec2, Vec3};
@@ -88,6 +88,21 @@ struct Nothing {}
 #[serde(deny_unknown_fields)]
 struct Points {
     points: Vec<[f32; 2]>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddWater {
+    body: String,
+    r#type: Option<String>,
+    points: Vec<[f32; 2]>,
+    width: Option<f32>,
+    source: Option<f32>,
+    radius: Option<f32>,
+    depth: Option<f32>,
+    bank: Option<f32>,
+    variation: Option<f32>,
+    seed: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -272,6 +287,7 @@ pub fn run(tool: &str, args: Value, ed: &mut Editor, jobs: &mut Jobs, set: &Sett
         "add_landform" => landform(ed, &parse(args)?)?,
         "sculpt" => sculpt(ed, &parse(args)?)?,
         "build_road" => build_road(ed, &parse(args)?)?,
+        "add_water" => add_water(ed, &parse(args)?)?,
         "add_elements" => add(ed, parse(args)?)?,
         "update_elements" => update(ed, parse(args)?)?,
         "delete_elements" => {
@@ -339,7 +355,12 @@ fn describe(id: ElementId, e: &Element) -> Value {
         }
         Element::Surface(s) => {
             v["size"] = json!([round(s.size.x), round(s.size.y)]);
-            v["shape"] = json!(if s.shape == SurfaceShape::Rect { "rect" } else { "ellipse" });
+            v["shape"] = json!(match s.shape {
+                SurfaceShape::Rect => "rect",
+                SurfaceShape::Ellipse => "ellipse",
+                SurfaceShape::Outline => "outline",
+                SurfaceShape::River => "river",
+            });
             v["tag"] = json!(s.tag);
             s.yaw
         }
@@ -504,6 +525,66 @@ fn build_road(ed: &mut Editor, a: &BuildRoad) -> Result<Value> {
     Ok(json!({ "length_m": round(length), "steepest_deg": round(steep) }))
 }
 
+/// Fluss, See, Teich, Meer oder gefüllte Senke. Die Regler des Benutzers bleiben, wie sie waren.
+fn add_water(ed: &mut Editor, a: &AddWater) -> Result<Value> {
+    let kind = match &a.r#type {
+        Some(t) => {
+            kind_of(&SurfaceKind::ALL, t, SurfaceKind::export_name).ok_or_else(|| format!("Unknown type: {t}"))?
+        }
+        None => SurfaceKind::Water,
+    };
+    let points = check(ed, a.points.iter().copied())?;
+    let half = ed.doc.terrain().half();
+    let Some(&at) = points.first().filter(|p| p.abs().max_element() <= half) else {
+        return Err("The first point must lie inside the world.".into());
+    };
+    let seed = a.seed.unwrap_or(1);
+    let variation = |d: f32| a.variation.unwrap_or(d).clamp(0.0, 1.0);
+    let id = match a.body.as_str() {
+        "river" => {
+            let d = River::default();
+            let river = River {
+                width: a.width.unwrap_or(d.width).clamp(1.0, 100.0),
+                source: a.source.unwrap_or(d.source).clamp(0.1, 1.0),
+                depth: a.depth.unwrap_or(d.depth).clamp(0.3, 30.0),
+                bank: a.bank.unwrap_or(d.bank).clamp(0.5, 60.0),
+                winding: variation(d.winding),
+                seed,
+            };
+            ed.add_river(kind, river, &points)
+                .ok_or("A river needs at least two points on dry ground, some metres apart.")?
+        }
+        "lake" | "pond" => {
+            let d = if a.body == "pond" { Lake::pond() } else { Lake::large() };
+            let lake = Lake {
+                radius: a.radius.unwrap_or(d.radius).clamp(2.0, 600.0),
+                depth: a.depth.unwrap_or(d.depth).clamp(0.3, 100.0),
+                bank: a.bank.unwrap_or(d.bank).clamp(0.5, 100.0),
+                variation: variation(d.variation),
+                seed,
+            };
+            ed.place_lake(kind, lake, at).ok_or("The lake does not touch the world.")?
+        }
+        "sea" => {
+            let d = Sea::default();
+            let sea = Sea {
+                depth: a.depth.unwrap_or(d.depth).clamp(0.5, 200.0),
+                beach: a.bank.unwrap_or(d.beach).clamp(0.5, 150.0),
+                variation: variation(d.variation),
+                seed,
+                ..d
+            };
+            let out = points.get(1).map(|p| *p - at).filter(|v| v.length() > 0.1);
+            let out = out.map_or_else(|| Coast::nearest_edge(at), Vec2::normalize);
+            ed.place_sea(kind, sea, at, out).ok_or("There is no room for a sea here.")?
+        }
+        "fill" => ed.fill_basin(kind, at).ok_or("There is no basin here that could hold water.")?,
+        b => return Err(format!("Unknown body: {b}")),
+    };
+    let e = ed.doc.world().element(id).ok_or("The surface is missing.")?;
+    Ok(describe(id, &e))
+}
+
 fn color(text: &str) -> Result<[u8; 3]> {
     let bad = || format!("Invalid color: {text}");
     let hex = text.strip_prefix('#').filter(|h| h.len() == 6 && h.is_ascii()).ok_or_else(bad)?;
@@ -550,6 +631,9 @@ fn dress(
             s.tag = tag.unwrap_or_else(|| s.tag.clone());
             if let Some(c) = tint {
                 s.color = color(c)?;
+            }
+            if shape.is_some() && !matches!(s.shape, SurfaceShape::Rect | SurfaceShape::Ellipse) {
+                return Err("The shape of rivers, lakes and seas cannot be changed.".into());
             }
             s.shape = match shape {
                 Some("rect") => SurfaceShape::Rect,
@@ -801,6 +885,30 @@ mod tests {
         assert_eq!(h["heights"], json!([null, null, 0.0]));
         let m = call(&mut ed, "measure", json!({ "from": [0, 0, 0], "to": [3, 0, 0] })).expect("messen");
         assert_eq!(m["jump_possible"]["running"], true);
+    }
+
+    #[test]
+    fn water_bodies_of_every_kind() {
+        let mut ed = Editor::new();
+        call(&mut ed, "add_landform", json!({ "type": "hill", "x": -200, "z": 0, "height": 60, "radius": 250 }))
+            .expect("Hügel");
+        let sea = call(&mut ed, "add_water", json!({ "body": "sea", "points": [[300, 0], [400, 0]] })).expect("Meer");
+        assert_eq!((sea["type"].clone(), sea["shape"].clone()), (json!("water"), json!("outline")));
+        let lava = json!({ "body": "river", "type": "lava", "points": [[-180, 0], [0, 60], [380, 20]], "width": 12 });
+        let river = call(&mut ed, "add_water", lava).expect("Fluss");
+        assert_eq!((river["type"].clone(), river["shape"].clone()), (json!("lava"), json!("river")));
+        for (body, kind) in [("lake", "ice"), ("pond", "swamp")] {
+            let r = call(&mut ed, "add_water", json!({ "body": body, "type": kind, "points": [[0, -250]] }));
+            assert_eq!(r.expect(body)["type"], kind);
+        }
+        let dry = call(&mut ed, "add_water", json!({ "body": "fill", "points": [[0, 400]] }));
+        assert!(dry.is_err(), "{dry:?}");
+        assert!(call(&mut ed, "add_water", json!({ "body": "river", "points": [[0, 0]] })).is_err());
+        assert!(call(&mut ed, "add_water", json!({ "body": "lake", "points": [] })).is_err());
+        let square = json!({ "elements": [{ "id": river["id"], "shape": "rect" }] });
+        assert!(call(&mut ed, "update_elements", square).is_err());
+        assert_eq!(ed.doc.world().surfaces.len(), 4);
+        assert_eq!(ed.river.seed, 1, "Regler des Benutzers bleiben");
     }
 
     #[test]

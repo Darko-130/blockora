@@ -14,7 +14,7 @@ use bevy::render::render_resource::AsBindGroup;
 use bevy::shader::ShaderRef;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use blockora_core::terrain::LOD_STEPS;
-use blockora_core::{GrayObject, Marker, MarkerKind, SurfaceKind, Terrain, TriMesh};
+use blockora_core::{GrayObject, Marker, MarkerKind, Surface, SurfaceKind, SurfaceShape, Terrain, TriMesh};
 use std::collections::HashMap;
 
 /// Rasterweiten der Detailstufen und die Entfernung, ab der sie gelten.
@@ -37,12 +37,53 @@ impl MaterialExtension for GridExtension {
     }
 }
 
+pub type LiquidMaterial = ExtendedMaterial<StandardMaterial, LiquidExtension>;
+
+#[derive(Asset, AsBindGroup, Reflect, Clone, Debug, Default)]
+pub struct LiquidExtension {
+    #[uniform(100)]
+    params: Vec4,
+}
+
+impl MaterialExtension for LiquidExtension {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://blockora/liquid.wesl".into()
+    }
+}
+
+/// Aussehen einer Fläche; Flüsse zeigen ihre Strömung.
+fn liquid_material(s: &Surface) -> LiquidMaterial {
+    let [r, g, b] = s.color;
+    let water = s.kind == SurfaceKind::Water;
+    let color = Color::srgba_u8(r, g, b, if water { 190 } else { 255 });
+    let speed = match (s.shape, s.kind) {
+        (SurfaceShape::River, SurfaceKind::Water) => 1.5,
+        (SurfaceShape::River, SurfaceKind::Lava) => 0.5,
+        (SurfaceShape::River, SurfaceKind::Swamp) => 0.2,
+        _ => 0.0,
+    };
+    ExtendedMaterial {
+        base: StandardMaterial {
+            base_color: color,
+            emissive: if s.kind == SurfaceKind::Lava { color.to_linear() * 1.2 } else { LinearRgba::BLACK },
+            alpha_mode: if water { AlphaMode::Blend } else { AlphaMode::Opaque },
+            perceptual_roughness: if s.kind == SurfaceKind::Ice { 0.35 } else { 0.9 },
+            reflectance: 0.2,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        },
+        extension: LiquidExtension { params: Vec4::new(s.kind as u8 as f32, speed, 0.0, 0.0) },
+    }
+}
+
 pub struct ViewPlugin;
 
 impl Plugin for ViewPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "grid.wesl");
-        app.add_plugins(MaterialPlugin::<GridMaterial>::default())
+        embedded_asset!(app, "liquid.wesl");
+        app.add_plugins((MaterialPlugin::<GridMaterial>::default(), MaterialPlugin::<LiquidMaterial>::default()))
             .init_resource::<Scene>()
             .add_systems(Startup, setup)
             .add_systems(
@@ -167,6 +208,7 @@ pub fn sync_document(
     mut scene: ResMut<Scene>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut liquids: ResMut<Assets<LiquidMaterial>>,
 ) {
     let scene = &mut *scene;
     if ed.replaced {
@@ -295,25 +337,12 @@ pub fn sync_document(
             continue;
         };
         let mesh = s.mesh();
-        let [r, g, b] = s.color;
-        let water = s.kind == SurfaceKind::Water;
-        let color = Color::srgba_u8(r, g, b, if water { 190 } else { 255 });
-        let glow = if s.kind == SurfaceKind::Lava { color.to_linear() * 1.2 } else { LinearRgba::BLACK };
         let e = commands
             .spawn((
                 Mesh3d(meshes.add(to_bevy(mesh.clone()))),
                 aabb(&mesh),
                 NoAutoAabb,
-                MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: color,
-                    emissive: glow,
-                    alpha_mode: if water { AlphaMode::Blend } else { AlphaMode::Opaque },
-                    perceptual_roughness: if s.kind == SurfaceKind::Ice { 0.35 } else { 0.9 },
-                    reflectance: 0.2,
-                    double_sided: true,
-                    cull_mode: None,
-                    ..default()
-                })),
+                MeshMaterial3d(liquids.add(liquid_material(s))),
                 Transform::from_translation(s.position).with_rotation(Quat::from_rotation_y(s.yaw.to_radians())),
                 bevy::light::NotShadowCaster,
             ))

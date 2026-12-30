@@ -3,7 +3,7 @@
 use crate::camera::OrbitCam;
 use crate::editor::Editor;
 use crate::jobs::{Done, Jobs};
-use crate::physics::{DT, EYE, Input, Physics};
+use crate::physics::{DT, EYE, Input, Physics, Respawn};
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
@@ -22,7 +22,7 @@ pub struct Session {
     pub speed: f32,
     accumulator: f32,
     previous: Vec3,
-    pub respawned: Option<Instant>,
+    pub respawned: Option<(Instant, Respawn)>,
 }
 
 impl Session {
@@ -31,8 +31,8 @@ impl Session {
         self.previous.lerp(self.physics.feet, a) + Vec3::Y * EYE
     }
 
-    pub fn just_respawned(&self) -> bool {
-        self.respawned.is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+    pub fn just_respawned(&self) -> Option<Respawn> {
+        self.respawned.filter(|(t, _)| t.elapsed() < Duration::from_secs(3)).map(|(_, why)| why)
     }
 }
 
@@ -67,8 +67,8 @@ fn viewed_place(ed: &Editor, cam: &OrbitCam) -> Vec3 {
         }
     }
     for s in ed.doc.world().surfaces.values() {
-        if s.contains(at.x, at.z) {
-            at.y = at.y.max(s.position.y);
+        if let Some(y) = s.level_at(at.x, at.z) {
+            at.y = at.y.max(y);
         }
     }
     at + Vec3::Y * 0.3
@@ -110,9 +110,9 @@ pub fn update(
     while s.accumulator >= DT {
         s.accumulator -= DT;
         s.previous = s.physics.feet;
-        if s.physics.step(input) {
+        if let Some(why) = s.physics.step(input) {
             s.previous = s.physics.feet;
-            s.respawned = Some(Instant::now());
+            s.respawned = Some((Instant::now(), why));
         }
         let d = s.physics.feet - s.previous;
         s.speed = Vec2::new(d.x, d.z).length() / DT;

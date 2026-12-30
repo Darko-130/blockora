@@ -22,8 +22,8 @@ const MAGIC: &[u8; 8] = b"BLOCKORA";
 /// Kennung und Endung der ersten Fassung; solche Dateien bleiben lesbar.
 pub const OLD_EXTENSION: &str = "grauwelt";
 const OLD_MAGIC: &[u8; 8] = b"GRAUWELT";
-/// 2: Marker und Gruppen. Ältere Dateien bleiben lesbar.
-const VERSION: u32 = 2;
+/// 2: Marker und Gruppen. 3: Flüsse und freie Umrisse. Ältere Dateien bleiben lesbar.
+const VERSION: u32 = 3;
 /// Mehr braucht auch die größte Welt nicht; schützt vor präparierten Dateien.
 const MAX_UNPACKED: u64 = 256 * 1024 * 1024;
 

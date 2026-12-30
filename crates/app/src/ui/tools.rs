@@ -2,7 +2,7 @@
 
 use super::icons::{self, Icon};
 use super::{Cx, theme, widgets};
-use crate::editor::Tool;
+use crate::editor::{Body, Editor, Tool};
 use crate::i18n;
 use bevy_egui::egui::{Label, RichText, Ui, Vec2};
 use blockora_core::{BrushKind, LandformKind, MarkerKind, ObjectKind, SurfaceKind};
@@ -98,8 +98,32 @@ pub fn name(tool: Tool) -> &'static str {
     }
 }
 
-/// Kurze Erklärung für Tooltip und Statusleiste.
-pub fn hint(tool: Tool) -> &'static str {
+/// Erklärung zum gewählten Werkzeug samt seiner Einstellung.
+pub fn hint(ed: &Editor) -> &'static str {
+    let Tool::Surface(k) = ed.tool else {
+        return tip(ed.tool);
+    };
+    match ed.surface_presets[k as usize].body {
+        Body::River => {
+            "Punkte anklicken, Doppelklick oder Enter gräbt den Fluss. Er fließt immer zum tieferen Ende|Click points, double-click or Enter digs the river. It always flows to the lower end"
+        }
+        Body::Lake | Body::Pond => {
+            "Klicken gräbt das Becken, Ziehen bestimmt die Größe. Umschalt setzt mehrere|Click to dig the basin, drag to set the size. Shift places several"
+        }
+        Body::Sea => {
+            "Auf die Küste klicken und zum offenen Meer ziehen|Click on the coast and drag towards the open sea"
+        }
+        Body::Fill => {
+            "In eine Senke klicken: Sie füllt sich, bis sie überläuft|Click into a basin: it fills up until it would overflow"
+        }
+        Body::Area => {
+            "Ebene Fläche aufziehen oder klicken, das Gelände bleibt. Umschalt setzt mehrere|Drag out or click a flat area, the terrain stays. Shift places several"
+        }
+    }
+}
+
+/// Kurze Erklärung für Tooltips.
+fn tip(tool: Tool) -> &'static str {
     match tool {
         Tool::Select => {
             "Anklicken oder Rahmen aufziehen, Umschalt ergänzt. Doppelklick wählt ein Teil einer Gruppe|Click or drag a frame, Shift adds. Double-click selects one part of a group"
@@ -132,9 +156,7 @@ pub fn hint(tool: Tool) -> &'static str {
         Tool::Form(_) => {
             "Klicken setzt die Form. Strg + Mausrad ändert die Größe|Click to place. Ctrl + wheel changes the size"
         }
-        Tool::Surface(_) => {
-            "Fläche aufziehen oder klicken, Senken werden gefüllt. Umschalt setzt mehrere|Drag out an area or click, basins get filled. Shift places several"
-        }
+        Tool::Surface(_) => "Fluss, See, Teich, Meer oder freie Fläche|River, lake, pond, sea or free area",
         Tool::Object(_) => {
             "Klicken setzt das Objekt. Umschalt setzt mehrere, R dreht|Click to place. Shift places several, R rotates"
         }
@@ -172,7 +194,7 @@ fn group(ui: &mut Ui, cx: &mut Cx, title: &'static str, columns: usize, tools: i
             ui.spacing_mut().item_spacing = Vec2::splat(GAP);
             for (tool, key) in line {
                 let r = widgets::tile(ui, icon(*tool), cx.lang.t(name(*tool)), cx.ed.tool == *tool, width);
-                let tip = format!("{}  ({key})\n{}", cx.lang.t(name(*tool)), cx.lang.t(hint(*tool)));
+                let tip = format!("{}  ({key})\n{}", cx.lang.t(name(*tool)), cx.lang.t(tip(*tool)));
                 if r.on_hover_text(tip).clicked() {
                     cx.ed.set_tool(*tool);
                 }

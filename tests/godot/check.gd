@@ -35,7 +35,21 @@ func _initialize() -> void:
 	var top := ray(space, Vector3(-75, 210, 0), Vector3(-75, 195, 0))
 	check(not top.is_empty() and absf(top.position.y - 202.0) < 0.001, "Würfel ist 2 m hoch")
 	check(scene.find_child("Ice_01", true, false).find_children("*", "StaticBody3D", true, false).size() == 1, "Eis trägt")
-	for k in ["Water_01", "Water_02", "Lava_01"]:
+	var frozen := FileAccess.get_file_as_string("res://eis.txt").strip_edges().split(" ")
+	var ice := ray(space, Vector3(float(frozen[1]), 190, float(frozen[2])), Vector3(float(frozen[1]), -100, float(frozen[2])))
+	check(not ice.is_empty() and absf(ice.position.y - float(frozen[3])) < 0.02, "Zugefrorener See trägt auf %s m: %s" % [frozen[3], ice.get("position")])
+	var river: MeshInstance3D = scene.find_child("Water_03", true, false)
+	check(river != null and river.get_meta("extras").get("shape") == "river", "Fluss ist als Fluss markiert")
+	var arrays := river.mesh.surface_get_arrays(0)
+	var points: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+	var first := 0
+	var last := 0
+	for i in uvs.size():
+		if uvs[i].y < uvs[first].y: first = i
+		if uvs[i].y > uvs[last].y: last = i
+	check(uvs[last].y - uvs[first].y > 100 and points[first].y > points[last].y + 1, "Fluss fällt entlang V: %.1f m auf %.0f m" % [points[first].y - points[last].y, uvs[last].y - uvs[first].y])
+	for k in ["Water_01", "Water_02", "Water_03", "Lava_01"]:
 		var n: Node = scene.find_child(k, true, false)
 		check(n != null and n.find_children("*", "CollisionObject3D", true, false).is_empty(), k + " ohne Kollision")
 	var lava := scene.find_child("Lava_01", true, false)

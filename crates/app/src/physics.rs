@@ -14,6 +14,12 @@ const WALK: f32 = 4.5;
 const RUN: f32 = 9.0;
 const JUMP: f32 = 5.2;
 const GRAVITY: f32 = 14.0;
+/// Schub je Sekunde auf Eis; so lange dauern Anlaufen und Bremsen.
+const ICE_GRIP: f32 = 1.2;
+/// Strömung in Flüssen in m/s.
+const CURRENT: f32 = 1.5;
+/// So lange hält man es in Lava aus, in Sekunden.
+const LAVA_TIME: f32 = 0.8;
 pub const DT: f32 = 1.0 / 120.0;
 
 /// Steilster begehbarer Hang in Grad.
@@ -33,6 +39,13 @@ pub struct Input {
     pub jump: bool,
 }
 
+/// Warum die Figur wieder am Start steht.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Respawn {
+    Fell,
+    Burned,
+}
+
 pub struct Physics {
     bodies: RigidBodySet,
     colliders: ColliderSet,
@@ -45,6 +58,9 @@ pub struct Physics {
     /// Fußpunkt der Figur.
     pub feet: Vec3,
     velocity_y: f32,
+    /// Waagerechte Geschwindigkeit; nur auf Eis träge.
+    velocity: Vec2,
+    burning: f32,
     pub grounded: bool,
     /// Fläche, in der die Figur gerade steht: Typ und Tag.
     pub inside: Option<(SurfaceKind, String)>,
@@ -108,11 +124,13 @@ impl Physics {
                 snap_to_ground: Some(CharacterLength::Absolute(0.3)),
                 ..Default::default()
             },
-            surfaces: world.surfaces.values().filter(|s| !s.kind.is_solid()).cloned().collect(),
+            surfaces: world.surfaces.values().cloned().collect(),
             lowest: t.height_range().0.min(0.0),
             spawn,
             feet: spawn,
             velocity_y: 0.0,
+            velocity: Vec2::ZERO,
+            burning: 0.0,
             grounded: false,
             inside: None,
             markers: world.markers.values().cloned().collect(),
@@ -137,35 +155,64 @@ impl Physics {
         p
     }
 
-    /// Ein fester Zeitschritt von [`DT`]. Gibt `true` zurück, wenn die Figur
-    /// aus der Welt gefallen ist und neu gesetzt wurde.
-    pub fn step(&mut self, input: Input) -> bool {
-        let liquid = self.surfaces.iter().find(|s| {
-            s.contains(self.feet.x, self.feet.z)
-                && self.feet.y < s.position.y - 0.05
-                && self.feet.y > s.position.y - 60.0
+    /// Ein fester Zeitschritt von [`DT`]. Nennt den Grund, wenn die Figur neu gesetzt wurde.
+    pub fn step(&mut self, input: Input) -> Option<Respawn> {
+        let feet = self.feet;
+        let liquid = self.surfaces.iter().filter(|s| !s.kind.is_solid()).find_map(|s| {
+            let y = s.level_at(feet.x, feet.z)?;
+            (feet.y < y - 0.05 && feet.y > y - 60.0).then_some((s, y - feet.y))
         });
-        let depth = liquid.map_or(0.0, |s| s.position.y - self.feet.y);
-        self.inside = liquid.map(|s| (s.kind, s.tag.clone()));
+        let depth = liquid.map_or(0.0, |(_, d)| d);
+        self.inside = liquid.map(|(s, _)| (s.kind, s.tag.clone()));
+        let kind = liquid.map(|(s, _)| s.kind);
+        let current = match liquid {
+            Some((s, d)) if s.kind == SurfaceKind::Water => {
+                s.flow_at(feet.x, feet.z) * CURRENT * ((d - 0.3) / 0.7).clamp(0.0, 1.0)
+            }
+            _ => Vec2::ZERO,
+        };
+        let on_ice = self.grounded
+            && self.surfaces.iter().any(|s| {
+                s.kind == SurfaceKind::Ice && s.level_at(feet.x, feet.z).is_some_and(|y| (feet.y - y).abs() < 0.3)
+            });
+        self.burning = if kind == Some(SurfaceKind::Lava) { self.burning + DT } else { 0.0 };
 
         let body = self.feet + Vec3::Y * HEIGHT * 0.5;
         self.zone = self.markers.iter().find(|m| m.contains(body)).map(|m| (m.kind, m.tag.clone()));
 
         let mut speed = if input.run { RUN } else { WALK };
-        if depth > 0.4 {
+        let sticky = matches!(kind, Some(SurfaceKind::Swamp | SurfaceKind::Lava));
+        if sticky {
+            speed *= 0.3;
+        } else if depth > 0.4 {
             speed *= 0.5;
         }
         if depth > HEIGHT * 0.7 {
-            // Tiefes Wasser: sanft sinken, mit Leertaste auftauchen.
-            let target = if input.jump { 3.0 } else { -1.2 };
+            // Tiefes Wasser: sanft sinken, mit Leertaste auftauchen. Zähes hält fest.
+            let target = match (input.jump, sticky) {
+                (true, false) => 3.0,
+                (true, true) => 0.9,
+                (false, false) => -1.2,
+                (false, true) => -0.4,
+            };
             self.velocity_y += (target - self.velocity_y) * (DT * 5.0);
         } else {
             if self.grounded {
-                self.velocity_y = if input.jump { JUMP } else { -1.0 };
+                self.velocity_y = match (input.jump, sticky) {
+                    (true, false) => JUMP,
+                    (true, true) => JUMP * 0.5,
+                    _ => -1.0,
+                };
             }
             self.velocity_y = (self.velocity_y - GRAVITY * DT).max(-55.0);
         }
-        let dir = input.direction.clamp_length_max(1.0) * speed;
+        let wanted = input.direction.clamp_length_max(1.0) * speed;
+        if on_ice {
+            self.velocity += (wanted - self.velocity) * (1.0 - (-ICE_GRIP * DT).exp());
+        } else {
+            self.velocity = wanted;
+        }
+        let dir = self.velocity + current;
         let wish = Vector::new(dir.x, self.velocity_y, dir.y) * DT;
         let shape = Capsule::new_y(HEIGHT * 0.5 - RADIUS, RADIUS);
         let center = self.feet + Vec3::Y * HEIGHT * 0.5;
@@ -188,16 +235,25 @@ impl Physics {
             |_| {},
         );
         self.feet += moved.translation;
+        if on_ice {
+            // Ein Aufprall bremst auch die Rutschpartie.
+            let done = Vec2::new(moved.translation.x, moved.translation.z) / DT;
+            self.velocity = self.velocity.clamp_length_max(done.length() + 0.05);
+        }
         self.grounded = moved.grounded && self.velocity_y <= 0.0;
         if self.velocity_y > 0.0 && moved.translation.y < wish.y * 0.2 {
             self.velocity_y = 0.0; // Kopf angestoßen
         }
-        if !self.feet.is_finite() || self.feet.y < self.lowest - 60.0 {
-            self.feet = self.spawn;
-            self.velocity_y = 0.0;
-            return true;
-        }
-        false
+        let reason = if !self.feet.is_finite() || self.feet.y < self.lowest - 60.0 {
+            Respawn::Fell
+        } else if self.burning >= LAVA_TIME {
+            Respawn::Burned
+        } else {
+            return None;
+        };
+        self.feet = self.spawn;
+        (self.velocity_y, self.velocity, self.burning) = (0.0, Vec2::ZERO, 0.0);
+        Some(reason)
     }
 }
 
@@ -250,7 +306,7 @@ mod tests {
         assert!(p.feet.y < -5.0);
         let mut again = false;
         for _ in 0..2000 {
-            again |= p.step(Input::default());
+            again |= p.step(Input::default()) == Some(Respawn::Fell);
         }
         assert!(again);
     }
@@ -296,8 +352,13 @@ mod tests {
             max = max.max(p.feet.y);
         }
         assert!((0.8..1.2).contains(&max), "{max}");
-        run(&mut p, go(-1.0, 0.0), 4.0);
+        while p.inside.is_none() && p.feet.x > 0.0 {
+            p.step(go(-1.0, 0.0));
+        }
         assert_eq!(p.inside, Some((SurfaceKind::Lava, "lava".to_owned())));
+        // Lava verbrennt nach kurzer Zeit, die Figur steht wieder am Start.
+        let burned = (0..(1.0 / DT) as usize).find_map(|_| p.step(Input::default()));
+        assert!(burned == Some(Respawn::Burned) && p.feet.x == 20.0);
     }
 
     #[test]
@@ -347,5 +408,37 @@ mod tests {
             run(&mut p, Input::default(), 3.0);
             assert_eq!(p.feet.y > 4.9, stands, "{kind:?} {}", p.feet.y);
         }
+    }
+
+    #[test]
+    fn ice_slides_swamp_holds_and_rivers_push() {
+        let world = |kind, y| {
+            let mut w = World::new(256, 0.0);
+            w.surfaces.insert(1, Surface::new(kind, Vec3::new(0.0, y, 0.0), Vec2::splat(200.0)));
+            w
+        };
+        // Strecke nach einer Sekunde Laufen und das Nachrutschen danach.
+        let walk = |w: &World| {
+            let mut p = Physics::build(w, Vec3::new(0.0, 0.6, 0.0));
+            run(&mut p, Input::default(), 0.5);
+            run(&mut p, go(1.0, 0.0), 1.0);
+            let walked = p.feet.x;
+            run(&mut p, Input::default(), 1.0);
+            (walked, p.feet.x - walked)
+        };
+        let (walked, slid) = walk(&world(SurfaceKind::Ice, 0.5));
+        assert!(walked < 3.5 && slid > 1.0, "{walked} {slid}");
+        let (walked, slid) = walk(&world(SurfaceKind::Swamp, 0.5));
+        assert!((1.0..1.6).contains(&walked) && slid < 0.05, "{walked} {slid}");
+
+        let mut w = World::new(256, 10.0);
+        let river = blockora_core::River { winding: 0.0, ..Default::default() };
+        let line = river.line(&w, &[Vec2::new(-100.0, 0.0), Vec2::new(100.0, 0.0)]);
+        river.apply(&mut w.terrain, &line);
+        w.surfaces.insert(1, river.surface(SurfaceKind::Water, &line).expect("Fluss"));
+        let mut p = Physics::build(&w, Vec3::new(0.0, 9.0, 0.0));
+        run(&mut p, Input::default(), 4.0);
+        let flow = w.surfaces[&1].flow_at(0.0, 0.0).x;
+        assert!(p.feet.x * flow > 3.0, "{} {flow}", p.feet);
     }
 }

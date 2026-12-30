@@ -131,6 +131,27 @@
     }
   },
   {
+    "name": "add_water",
+    "description": "Creates a river, lake, pond or sea and digs its bed, banks and shore into the terrain; or fills an existing basin up to where it would overflow. Works with water, lava, swamp and ice. Shape the terrain first, then add water. Returns the new surface.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "body": {"type": "string", "enum": ["river", "lake", "pond", "sea", "fill"]},
+        "type": {"type": "string", "enum": ["water", "lava", "swamp", "ice"], "description": "Default water"},
+        "points": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "description": "List of [x, z]. river: the course; it always flows to the lower end and joins lakes and seas it reaches. lake, pond, fill: the middle. sea: a point on the coast, optionally a second one towards the open sea"},
+        "width": {"type": "number", "minimum": 1, "maximum": 100, "description": "river: width at the mouth, default 10"},
+        "source": {"type": "number", "minimum": 0.1, "maximum": 1, "description": "river: share of the width at the source, default 0.4"},
+        "radius": {"type": "number", "minimum": 2, "maximum": 600, "description": "lake (default 45), pond (default 9)"},
+        "depth": {"type": "number", "minimum": 0.3, "maximum": 200, "description": "Default: river 2, lake 6, pond 1.5, sea 12"},
+        "bank": {"type": "number", "minimum": 0.5, "maximum": 150, "description": "Width of the gentle bank or beach. Default: river 5, lake 10, pond 3, sea 25"},
+        "variation": {"type": "number", "minimum": 0, "maximum": 1, "description": "Winding, irregular shore or bays"},
+        "seed": {"type": "integer", "minimum": 0}
+      },
+      "required": ["body", "points"],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "add_elements",
     "description": "Places objects, surfaces and gameplay markers. Everything stands on the ground unless y is given. Position is the middle of the underside. The front of objects and markers faces -Z at yaw 0. Returns the new ids.",
     "inputSchema": {

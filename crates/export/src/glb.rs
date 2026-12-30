@@ -1,7 +1,7 @@
 //! Schreibt die Welt als binäres glTF 2.0.
 
 use crate::{Engine, ExportError};
-use blockora_core::{Element, Marker, MarkerKind, SurfaceKind, TriMesh, World, element};
+use blockora_core::{Element, Marker, MarkerKind, SurfaceKind, SurfaceShape, TriMesh, World, element};
 use glam::{Quat, Vec3};
 use gltf_json as json;
 use json::validation::Checked::Valid;
@@ -107,12 +107,16 @@ pub fn build(
             let material = b.material(&base, s.color, alpha, kind == SurfaceKind::Lava);
             // Nur Eis ist begehbar. Wasser, Lava und Sumpf bekommen nie Kollision.
             let suffix = if kind.is_solid() { col } else { "" };
+            let mut extras = serde_json::json!({ "type": kind.default_tag(), "tag": s.tag });
+            if s.shape == SurfaceShape::River {
+                extras["shape"] = "river".into();
+            }
             let spec = NodeSpec {
                 name: format!("{base}{suffix}"),
                 position: s.position - origin(s.group),
                 rotation: Quat::from_rotation_y(s.yaw.to_radians()),
                 material,
-                extras: serde_json::json!({ "type": kind.default_tag(), "tag": s.tag }),
+                extras,
             };
             let node = b.mesh_node(&s.mesh(), spec)?;
             sort_in(node, s.group, &pivots, &mut members, &mut children);

@@ -48,6 +48,49 @@ impl TriMesh {
         }
     }
 
+    /// Waagerechtes Polygon beliebiger Form, von oben gesehen gegen den
+    /// Uhrzeigersinn, ohne Löcher. Zerlegt durch Abschneiden von Ohren.
+    pub fn push_flat(&mut self, points: &[Vec3]) {
+        let base = self.positions.len() as u32;
+        for p in points {
+            self.push_vertex(*p, Vec3::Y, Vec2::new(p.x, p.z));
+        }
+        let at = |i: usize| Vec2::new(points[i].x, points[i].z);
+        // Positiv, wenn a, b, c von oben gesehen gegen den Uhrzeigersinn liegen.
+        let turn = |a: Vec2, b: Vec2, c: Vec2| -(b - a).perp_dot(c - a);
+        let mut ring: Vec<usize> = (0..points.len()).collect();
+        let mut i = 0;
+        let mut tried = 0;
+        while ring.len() > 3 {
+            let n = ring.len();
+            let (ia, ib, ic) = (ring[(i + n - 1) % n], ring[i % n], ring[(i + 1) % n]);
+            let (a, b, c) = (at(ia), at(ib), at(ic));
+            let area = turn(a, b, c);
+            let blocks = |p: Vec2| {
+                p != a && p != b && p != c && turn(a, b, p) >= 0.0 && turn(b, c, p) >= 0.0 && turn(c, a, p) >= 0.0
+            };
+            let ear = area > 0.0 && !ring.iter().any(|k| blocks(at(*k)));
+            // Nach einer Runde ohne Fund ist der Umriss entartet; dann geht es trotzdem weiter.
+            if ear || area == 0.0 || tried > n {
+                if area > 0.0 {
+                    self.indices.extend([ia, ib, ic].map(|k| base + k as u32));
+                }
+                ring.remove(i % n);
+                tried = 0;
+                // Versetzt weitersuchen, damit keine langen, dünnen Fächer entstehen.
+                i = (i + 1) % ring.len();
+            } else {
+                tried += 1;
+                i = (i + 1) % n;
+            }
+        }
+        if let [a, b, c] = ring[..]
+            && turn(at(a), at(b), at(c)) > 0.0
+        {
+            self.indices.extend([a, b, c].map(|k| base + k as u32));
+        }
+    }
+
     /// Fügt ein anderes Netz um `offset` verschoben an.
     pub fn append(&mut self, other: &TriMesh, offset: Vec3) {
         let base = self.positions.len() as u32;

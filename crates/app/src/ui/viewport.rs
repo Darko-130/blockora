@@ -1,14 +1,15 @@
 //! Maus und Tastatur in der 3D-Ansicht: Kamera, Werkzeuge, Vorschau.
 
 use super::{Cx, theme, tools};
-use crate::editor::{Drag, GizmoMode, Tool};
+use crate::editor::{Body, Drag, GizmoMode, Tool};
 use crate::gizmo::{self, Snap, Target};
 use crate::i18n;
 use crate::physics;
 use bevy::prelude::{ButtonInput, Color, Gizmos, KeyCode, Res, ResMut, Resource};
 use bevy_egui::egui::{self, Color32, CursorIcon, Event, MouseWheelUnit, PointerButton, Pos2, Sense, Ui};
 use blockora_core::brush::{Brush, ramp, ramp_rect};
-use blockora_core::{BrushKind, Element, ElementId, Landform, MarkerKind, Surface, Terrain, road};
+use blockora_core::water::{self, RiverPoint};
+use blockora_core::{BrushKind, Coast, Element, ElementId, Landform, MarkerKind, Surface, SurfaceKind, Terrain, road};
 use glam::{Vec2, Vec3};
 use std::collections::BTreeSet;
 
@@ -291,6 +292,12 @@ pub fn scale_brush(cx: &mut Cx, f: f32) {
             let lf = cx.ed.form(k);
             lf.radius = (lf.radius * f).clamp(5.0, 1000.0);
         }
+        Tool::Surface(k) => match cx.ed.preset(k).body {
+            Body::River => cx.ed.river.width = (cx.ed.river.width * f).clamp(1.0, 100.0),
+            Body::Lake => cx.ed.lake.radius = (cx.ed.lake.radius * f).clamp(2.0, 600.0),
+            Body::Pond => cx.ed.pond.radius = (cx.ed.pond.radius * f).clamp(2.0, 600.0),
+            _ => {}
+        },
         Tool::Road => cx.ed.road.width = (cx.ed.road.width * f).clamp(1.0, 50.0),
         Tool::Ramp => cx.ed.ramp_width = (cx.ed.ramp_width * f).clamp(1.0, 100.0),
         _ => cx.ed.radius = (cx.ed.radius * f).clamp(1.0, 300.0),
@@ -417,6 +424,9 @@ fn tool(
                 cx.ed.place_landform(kind, at);
             }
         }
+        Tool::Surface(kind) if cx.ed.surface_presets[kind as usize].body != Body::Area => {
+            water_tool(ui, cx, preview, kind, m, ground, pressed, down, mods.shift);
+        }
         Tool::Surface(kind) => {
             if let (true, Some(p)) = (pressed, ground) {
                 cx.ed.drag = Drag::Surface { from: snapped(p) };
@@ -485,20 +495,9 @@ fn tool(
             }
         }
         Tool::Road => {
-            let near_last = cx.ed.road_points.last().is_some_and(|l| {
-                let at = Vec3::new(l.x, cx.ed.doc.terrain().sample(l.x, l.y), l.y);
-                cx.cam.project(at).is_some_and(|s| (s - m).length() < 9.0)
-            });
-            // Ein zweiter Klick auf den letzten Punkt schließt den Weg ab, also auch ein Doppelklick.
-            if pressed && near_last {
-                cx.ed.finish_road();
+            let Some(points) = click_path(cx, m, ground, pressed) else {
                 return;
-            }
-            if let (true, Some(p)) = (pressed, ground) {
-                cx.ed.road_points.push(flat(p));
-            }
-            let mut points = cx.ed.road_points.clone();
-            points.extend(ground.filter(|_| !near_last && !pressed).map(flat));
+            };
             let line = cx.ed.road.line(cx.ed.doc.terrain(), &points);
             draw_road(cx, preview, &line);
             if line.is_empty() {
@@ -563,6 +562,161 @@ fn tool(
             }
         },
         Tool::Generate => {}
+    }
+}
+
+/// Setzt per Klick Punkte eines Wegs oder Flusses. Liefert alle Punkte samt dem
+/// unter der Maus, oder nichts, wenn der Klick den Zug abgeschlossen hat.
+fn click_path(cx: &mut Cx, m: Pos2, ground: Option<Vec3>, pressed: bool) -> Option<Vec<Vec2>> {
+    let near_last = cx.ed.road_points.last().is_some_and(|l| {
+        let at = Vec3::new(l.x, cx.ed.doc.terrain().sample(l.x, l.y), l.y);
+        cx.cam.project(at).is_some_and(|s| (s - m).length() < 9.0)
+    });
+    // Ein zweiter Klick auf den letzten Punkt schließt ab, also auch ein Doppelklick.
+    if pressed && near_last {
+        cx.ed.finish_path();
+        return None;
+    }
+    if let (true, Some(p)) = (pressed, ground) {
+        cx.ed.road_points.push(flat(p));
+    }
+    let mut points = cx.ed.road_points.clone();
+    points.extend(ground.filter(|_| !near_last && !pressed).map(flat));
+    Some(points)
+}
+
+/// Flüsse, Seen, Teiche, Meere und gefüllte Senken.
+#[expect(clippy::too_many_arguments, reason = "Eingabezustand eines Frames")]
+fn water_tool(
+    ui: &Ui,
+    cx: &mut Cx,
+    preview: &mut Preview,
+    kind: SurfaceKind,
+    m: Pos2,
+    ground: Option<Vec3>,
+    pressed: bool,
+    down: bool,
+    keep_tool: bool,
+) {
+    let body = cx.ed.preset(kind).body;
+    let [r, g, b] = cx.ed.preset(kind).color;
+    let color = Color32::from_rgb(r, g, b);
+    if body == Body::River {
+        let Some(points) = click_path(cx, m, ground, pressed) else {
+            return;
+        };
+        let t = cx.ed.doc.terrain();
+        for p in &cx.ed.road_points {
+            preview.lines.push((drape(t, circle(*p, 0.8)), Color32::WHITE));
+        }
+        let line = cx.ed.river.line(cx.ed.doc.world(), &points);
+        if line.is_empty() {
+            if let Some(p) = ground {
+                preview.lines.push((drape(t, circle(flat(p), cx.ed.river.width * 0.5)), color));
+            }
+            return;
+        }
+        draw_river(t, preview, &line, color);
+        let (length, drop) = water::measure(&line);
+        let note = cx.lang.t("Gefälle|drop");
+        cursor_note(ui, m, &format!("{length:.0} m   {note} {drop:.1} m"));
+        return;
+    }
+    let from = match cx.ed.drag {
+        Drag::Surface { from } => Some(from),
+        _ => None,
+    };
+    let Some(p) = ground.or(from) else {
+        return;
+    };
+    if pressed && ground.is_some() {
+        cx.ed.drag = Drag::Surface { from: p };
+    }
+    let released = matches!(cx.ed.drag, Drag::Surface { .. }) && !down;
+    let from = from.unwrap_or(p);
+    let pull = flat(p) - flat(from);
+    let pulled = cx.cam.project(from).is_some_and(|s| (s - m).length() > 12.0) && pull.length() > 0.5;
+    let new = match body {
+        Body::Lake | Body::Pond => {
+            let pond = body == Body::Pond;
+            let l = if pond { &mut cx.ed.pond } else { &mut cx.ed.lake };
+            if pulled {
+                l.radius = pull.length().clamp(2.0, 600.0);
+            }
+            let l = *l;
+            let t = cx.ed.doc.terrain();
+            let mut line = drape(t, l.outline(t, flat(from), 0.0));
+            line.extend(line.first().copied());
+            preview.lines.push((line, color));
+            cursor_note(ui, m, &format!("Ø {:.0} m", l.radius * 2.0));
+            if !released {
+                return;
+            }
+            let seed = cx.ed.next_seed(l.seed);
+            if pond {
+                cx.ed.pond.seed = seed
+            } else {
+                cx.ed.lake.seed = seed
+            }
+            cx.ed.place_lake(kind, l, flat(from))
+        }
+        Body::Sea => {
+            let out = if pulled { pull.normalize() } else { Coast::nearest_edge(flat(from)) };
+            let sea = cx.ed.sea;
+            let t = cx.ed.doc.terrain();
+            let level = t.sample(from.x, from.z) - sea.below;
+            preview.lines.push((drape(t, sea.line(t, &Coast { at: flat(from), out, level })), color));
+            arrow(preview, from + Vec3::Y * 0.3, out, (cx.cam.distance * 0.12).max(5.0), Color32::WHITE);
+            if !released {
+                return;
+            }
+            cx.ed.place_sea(kind, sea, flat(from), out)
+        }
+        _ => {
+            preview.lines.push((drape(cx.ed.doc.terrain(), circle(flat(from), 1.5)), color));
+            if !released {
+                return;
+            }
+            let id = cx.ed.fill_basin(kind, flat(from));
+            if id.is_none() {
+                let text =
+                    "Hier ist keine Senke, die Wasser halten könnte|There is no basin here that could hold water";
+                cx.ed.toast(cx.lang.t(text), true);
+            }
+            id
+        }
+    };
+    cx.ed.drag = Drag::None;
+    if let Some(id) = new {
+        after_placing(cx, [id].into(), keep_tool);
+    }
+}
+
+/// Pfeil am Boden, der eine Richtung zeigt.
+fn arrow(preview: &mut Preview, from: Vec3, dir: Vec2, length: f32, color: Color32) {
+    let at = |v: Vec2| from + Vec3::new(v.x, 0.0, v.y);
+    let tip = dir * length;
+    let wing = |side: f32| at(tip - dir * length * 0.3 + dir.perp() * length * 0.18 * side);
+    preview.lines.push((vec![from, at(tip)], color));
+    preview.lines.push((vec![wing(1.0), at(tip), wing(-1.0)], color));
+}
+
+/// Beide Ufer und Pfeile in Fließrichtung, auf dem Boden vor dem Graben.
+fn draw_river(t: &Terrain, preview: &mut Preview, line: &[RiverPoint], color: Color32) {
+    for side in [-1.0, 1.0] {
+        let edge = line.windows(2).map(|s| {
+            let dir = (flat(s[1].pos) - flat(s[0].pos)).normalize_or_zero();
+            flat(s[0].pos) + dir.perp() * side * s[0].half
+        });
+        preview.lines.push((drape(t, edge), color));
+    }
+    let gap = (line.len() / 6).max(4);
+    for s in line.windows(2).skip(gap / 2).step_by(gap) {
+        let dir = (flat(s[1].pos) - flat(s[0].pos)).normalize_or_zero();
+        let p = flat(s[0].pos);
+        let size = s[0].half * 1.6;
+        let from = Vec3::new(p.x, t.sample(p.x, p.y) + 0.2, p.y);
+        arrow(preview, from, dir, size, Color32::WHITE);
     }
 }
 

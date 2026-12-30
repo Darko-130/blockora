@@ -2,15 +2,15 @@
 
 use super::viewport::Measurement;
 use super::{Cx, icons, theme, tools, widgets};
-use crate::editor::{Dialog, Tool};
+use crate::editor::{Body, Dialog, Tool};
 use crate::i18n;
 use crate::physics::MAX_SLOPE;
 use bevy_egui::egui::{Align, Button, ComboBox, DragValue, Layout, RichText, Ui, collapsing_header::CollapsingHeader};
 use blockora_core::element::{base, bounds};
 use blockora_core::object::{MAX_SIZE, MIN_SIZE};
 use blockora_core::{
-    BrushKind, Element, ElementId, GrayObject, LandformKind, Marker, MarkerKind, Motion, Road, Surface, SurfaceKind,
-    SurfaceShape, road,
+    BrushKind, Element, ElementId, GrayObject, Lake, LandformKind, Marker, MarkerKind, Motion, Road, Surface,
+    SurfaceKind, SurfaceShape, road, water,
 };
 use glam::{EulerRot, Quat, Vec3};
 use std::collections::BTreeMap;
@@ -26,7 +26,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx) {
         [] => {
             let title = lang.t(tools::name(cx.ed.tool));
             ui.heading(title);
-            ui.label(RichText::new(lang.t(tools::hint(cx.ed.tool))).color(theme::WEAK));
+            ui.label(RichText::new(lang.t(tools::hint(cx.ed))).color(theme::WEAK));
             ui.add_space(4.0);
             tool(ui, cx);
         }
@@ -137,16 +137,92 @@ fn form(ui: &mut Ui, cx: &mut Cx, k: LandformKind) {
 
 fn surface_preset(ui: &mut Ui, cx: &mut Cx, k: SurfaceKind) {
     let lang = cx.lang;
+    let before = cx.ed.preset(k).body;
+    let mut body = before;
+    for row in [[Body::River, Body::Lake, Body::Pond], [Body::Sea, Body::Fill, Body::Area]] {
+        widgets::segmented(ui, &mut body, &row.map(|b| (b, lang.t(i18n::body(b)))));
+    }
+    if body != before {
+        cx.ed.preset(k).body = body;
+        cx.ed.road_points.clear();
+    }
+    ui.add_space(4.0);
+    match body {
+        Body::River => river_settings(ui, cx),
+        Body::Lake | Body::Pond => {
+            lake_settings(ui, cx, body);
+        }
+        Body::Sea => sea_settings(ui, cx),
+        Body::Fill => {}
+        Body::Area => {
+            let p = cx.ed.preset(k);
+            shape(ui, lang, &mut p.shape);
+            let label = lang.t("Abstand zum Boden|Offset from ground");
+            widgets::slider(ui, label, &mut p.offset, -20.0..=50.0, " m", 1, false);
+        }
+    }
     let p = cx.ed.preset(k);
-    ui.label(lang.t("Form|Shape"));
-    shape(ui, lang, &mut p.shape);
-    widgets::slider(ui, lang.t("Abstand zum Boden|Offset from ground"), &mut p.offset, -20.0..=50.0, " m", 1, false);
     ui.horizontal(|ui| {
         ui.label(lang.t("Farbe|Color"));
         ui.color_edit_button_srgb(&mut p.color);
     });
     ui.label(lang.t("Typ-Tag|Type tag"));
     ui.add(widgets::field(&mut p.tag).desired_width(f32::INFINITY).char_limit(64));
+}
+
+fn river_settings(ui: &mut Ui, cx: &mut Cx) {
+    let lang = cx.lang;
+    let r = &mut cx.ed.river;
+    widgets::slider(ui, lang.t("Breite|Width"), &mut r.width, 1.0..=100.0, " m", 1, true)
+        .on_hover_text(lang.t("Strg + Mausrad|Ctrl + wheel"));
+    widgets::percent(ui, lang.t("Breite an der Quelle|Width at the source"), &mut r.source);
+    r.source = r.source.max(0.1);
+    widgets::slider(ui, lang.t("Tiefe|Depth"), &mut r.depth, 0.3..=30.0, " m", 1, true);
+    widgets::slider(ui, lang.t("Flaches Ufer|Gentle bank"), &mut r.bank, 0.5..=60.0, " m", 1, true);
+    widgets::percent(ui, lang.t("Windungen|Winding"), &mut r.winding);
+    seed(ui, cx, |cx| &mut cx.ed.river.seed);
+    ui.checkbox(&mut cx.ed.vary_forms, lang.t("Jede Form anders|Vary each shape"));
+    let line = cx.ed.river.line(cx.ed.doc.world(), &cx.ed.road_points);
+    if !line.is_empty() {
+        let (length, drop) = water::measure(&line);
+        value(ui, lang.t("Länge|Length"), format!("{length:.0} m"));
+        value(ui, lang.t("Gefälle|Drop"), format!("{drop:.1} m"));
+        if widgets::primary(ui, lang.t("Fluss anlegen|Build river"), true).clicked() {
+            cx.ed.finish_path();
+        }
+    }
+    if ui.button(lang.t("Zurücksetzen|Reset")).clicked() {
+        cx.ed.river = Default::default();
+    }
+}
+
+fn lake_settings(ui: &mut Ui, cx: &mut Cx, body: Body) {
+    let lang = cx.lang;
+    let pond = body == Body::Pond;
+    let l = if pond { &mut cx.ed.pond } else { &mut cx.ed.lake };
+    widgets::slider(ui, lang.t("Radius|Radius"), &mut l.radius, 2.0..=600.0, " m", 1, true)
+        .on_hover_text(lang.t("Strg + Mausrad|Ctrl + wheel"));
+    widgets::slider(ui, lang.t("Tiefe|Depth"), &mut l.depth, 0.3..=100.0, " m", 1, true);
+    widgets::slider(ui, lang.t("Flaches Ufer|Gentle bank"), &mut l.bank, 0.5..=100.0, " m", 1, true);
+    widgets::percent(ui, lang.t("Unregelmäßigkeit|Irregularity"), &mut l.variation);
+    seed(ui, cx, move |cx| if pond { &mut cx.ed.pond.seed } else { &mut cx.ed.lake.seed });
+    ui.checkbox(&mut cx.ed.vary_forms, lang.t("Jede Form anders|Vary each shape"));
+    if ui.button(lang.t("Zurücksetzen|Reset")).clicked() {
+        if pond { cx.ed.pond = Lake::pond() } else { cx.ed.lake = Lake::large() }
+    }
+}
+
+fn sea_settings(ui: &mut Ui, cx: &mut Cx) {
+    let lang = cx.lang;
+    let s = &mut cx.ed.sea;
+    widgets::slider(ui, lang.t("Tiefe|Depth"), &mut s.depth, 0.5..=200.0, " m", 1, true);
+    widgets::slider(ui, lang.t("Strand|Beach"), &mut s.beach, 0.5..=150.0, " m", 1, true);
+    widgets::slider(ui, lang.t("Spiegel unter dem Boden|Level below ground"), &mut s.below, 0.2..=50.0, " m", 1, true);
+    widgets::percent(ui, lang.t("Buchten|Bays"), &mut s.variation);
+    seed(ui, cx, |cx| &mut cx.ed.sea.seed);
+    if ui.button(lang.t("Zurücksetzen|Reset")).clicked() {
+        cx.ed.sea = Default::default();
+    }
 }
 
 fn shape(ui: &mut Ui, lang: i18n::Lang, s: &mut SurfaceShape) -> bool {
@@ -390,8 +466,10 @@ fn object(ui: &mut Ui, cx: &mut Cx, id: ElementId, mut o: GrayObject) {
 fn surface(ui: &mut Ui, cx: &mut Cx, id: ElementId, old: &Surface) {
     let lang = cx.lang;
     let mut s = old.clone();
-    ui.heading(lang.t(i18n::surface(s.kind)));
+    ui.heading(i18n::surface_name(lang, &s));
     let kind = s.kind;
+    // Flüsse und Ufer sind ins Gelände gegraben; ihre Form steht damit fest.
+    let free = matches!(s.shape, SurfaceShape::Ellipse | SurfaceShape::Rect);
     ComboBox::from_id_salt("kind").selected_text(lang.t(i18n::surface(s.kind))).width(ui.available_width()).show_ui(
         ui,
         |ui| {
@@ -406,15 +484,17 @@ fn surface(ui: &mut Ui, cx: &mut Cx, id: ElementId, old: &Surface) {
     let ground = cx.ed.doc.terrain().sample(s.position.x, s.position.z);
     widgets::slider(ui, lang.t("Höhe|Height"), &mut s.position.y, ground - 30.0..=ground + 60.0, " m", 2, false);
     let level = s.basin_level(cx.ed.doc.terrain());
-    let fill = ui.add_enabled(level.is_some(), Button::new(lang.t("Senke füllen|Fill basin")));
-    let tip = lang.t(
+    if free {
+        let fill = ui.add_enabled(level.is_some(), Button::new(lang.t(i18n::FILL)));
+        let tip = lang.t(
         "Setzt die Höhe knapp unter den tiefsten Punkt am Rand|Sets the height just below the lowest point of the rim",
     );
-    if let (true, Some(y)) = (fill.on_hover_text(tip).clicked(), level) {
-        s.position.y = y;
+        if let (true, Some(y)) = (fill.on_hover_text(tip).clicked(), level) {
+            s.position.y = y;
+        }
+        ui.label(lang.t("Form|Shape"));
+        shape(ui, lang, &mut s.shape);
     }
-    ui.label(lang.t("Form|Shape"));
-    shape(ui, lang, &mut s.shape);
     let mut p = s.position.to_array();
     if widgets::vec3(ui, lang.t("Position (X, Y, Z)|Position (X, Y, Z)"), &mut p, 0.05, -5000.0..=5000.0, " m") {
         s.position = Vec3::from_array(p);
@@ -425,7 +505,7 @@ fn surface(ui: &mut Ui, cx: &mut Cx, id: ElementId, old: &Surface) {
             ui.add(DragValue::new(v).suffix(" m").speed(0.2).range(1.0..=5000.0).max_decimals(1));
         }
         let cells = cx.ed.doc.terrain().cells() as f32;
-        if ui.button(lang.t("Ganze Welt|Whole world")).clicked() {
+        if free && ui.button(lang.t("Ganze Welt|Whole world")).clicked() {
             s.shape = SurfaceShape::Rect;
             s.size = glam::Vec2::splat(cells);
             (s.position.x, s.position.z, s.yaw) = (0.0, 0.0, 0.0);
@@ -473,7 +553,7 @@ fn outline(ui: &mut Ui, cx: &mut Cx) {
         for id in loose {
             let (icon, label) = match w.element(id) {
                 Some(Element::Surface(s)) => {
-                    (tools::surface_icon(s.kind), format!("{}  {:.1} m", lang.t(i18n::surface(s.kind)), s.position.y))
+                    (tools::surface_icon(s.kind), format!("{}  {:.1} m", i18n::surface_name(lang, &s), s.position.y))
                 }
                 Some(Element::Object(o)) => {
                     (tools::object_icon(o.kind), format!("{} {}", lang.t(i18n::object(o.kind)), number(id)))

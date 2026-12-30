@@ -124,7 +124,11 @@ impl Element {
             && match self {
                 Self::Object(o) => o.rotation.is_finite() && (o.rotation.length() - 1.0).abs() < 0.01 && solid(o.size),
                 Self::Surface(s) => {
-                    s.size.is_finite() && s.size.min_element() > 0.0 && s.size.max_element() < FAR && s.yaw.is_finite()
+                    s.size.is_finite()
+                        && s.size.min_element() > 0.0
+                        && s.size.max_element() < FAR
+                        && s.yaw.is_finite()
+                        && s.has_valid_points()
                 }
                 Self::Marker(m) => m.yaw.is_finite() && solid(m.size),
             }

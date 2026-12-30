@@ -14,6 +14,7 @@ use crate::camera::OrbitCam;
 use crate::editor::{Action, Dialog, Drag, Editor, GizmoMode, Tool};
 use crate::i18n::{self, Lang};
 use crate::jobs::Jobs;
+use crate::physics::Respawn;
 use crate::playtest::{self, Play, Session};
 use crate::settings::Settings;
 use crate::view::Scene;
@@ -308,7 +309,7 @@ fn status(ui: &mut egui::Ui, cx: &mut Cx, cursor: Option<Vec3>, fps: Option<f64>
                     }
                     ui.label(RichText::new(text).size(11.5).color(theme::TEXT));
                 } else {
-                    ui.add(egui::Label::new(small(lang.t(tools::hint(cx.ed.tool)).to_owned())).truncate());
+                    ui.add(egui::Label::new(small(lang.t(tools::hint(cx.ed)).to_owned())).truncate());
                 }
             });
         });
@@ -408,9 +409,9 @@ fn shortcuts(ctx: &Context, cx: &mut Cx, keys: &ButtonInput<KeyCode>, looking: b
     } else if hit(Modifiers::CTRL, Key::G) {
         cx.ed.group_selection();
     }
-    if cx.ed.tool == Tool::Road {
+    if cx.ed.draws_path() {
         if hit(Modifiers::NONE, Key::Enter) {
-            cx.ed.finish_road();
+            cx.ed.finish_path();
         }
         if hit(Modifiers::NONE, Key::Backspace) {
             cx.ed.road_points.pop();
@@ -524,8 +525,11 @@ fn play_hud(ctx: &Context, s: &Session, lang: Lang) {
     let f = s.physics.feet;
     let info = format!("{} {:.1} m   {:.1} m/s", lang.t("Höhe|Height"), f.y, s.speed);
     label(rect.left_top() + egui::vec2(20.0, 20.0), Align2::LEFT_TOP, info, theme::TEXT);
-    if s.just_respawned() {
-        let text = lang.t("Aus der Welt gefallen, zurück am Start|Fell out of the world, back at the start");
+    if let Some(why) = s.just_respawned() {
+        let text = lang.t(match why {
+            Respawn::Fell => "Aus der Welt gefallen, zurück am Start|Fell out of the world, back at the start",
+            Respawn::Burned => "In Lava verbrannt, zurück am Start|Burned in lava, back at the start",
+        });
         label(rect.center_top() + egui::vec2(0.0, 20.0), Align2::CENTER_TOP, text.to_owned(), theme::DANGER);
     } else if let Some((kind, tag)) = &s.physics.inside {
         let [r, g, b] = kind.default_color();

@@ -112,7 +112,12 @@ Klicken setzt die Form. Bei Tal, Schlucht und Flussbett bestimmt Ziehen die Rich
 | `Alt` + `2` | Lava | Lava |
 | `Alt` + `3` | Swamp | Sumpf |
 | `Alt` + `4` | Ice | Eis |
-| Hold `Shift` while placing | Place several in a row | Mehrere nacheinander setzen |
+| `Ctrl` + mouse wheel | River width, lake or pond size | Breite des Flusses, Größe von See oder Teich |
+| River: click | Set a point | Fluss: Punkt setzen |
+| River: double-click or `Enter` | Build the river | Fluss: Fluss anlegen |
+| River: `Backspace` or `Ctrl` + `Z` | Remove the last point | Fluss: letzten Punkt zurücknehmen |
+| River: `Esc` | Discard the points | Fluss: Punkte verwerfen |
+| Hold `Shift` while placing | Place several in a row, not for rivers | Mehrere nacheinander setzen, außer Flüsse |
 
 ## Objects / Objekte
 

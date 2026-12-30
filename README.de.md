@@ -10,6 +10,7 @@ Godot 4, Unity und Unreal Engine 5 weiterzuverwenden. 1 Einheit = 1 Meter.
 ## Funktionen
 
 - **Terrain:** Pinsel, Rampen, acht Landschaftsformen, echte Löcher, Zufallswelten
+- **Flüsse, Seen, Teiche und Meere**, die Bett, Ufer und Strand selbst graben ([Anleitung](docs/water.md#deutsch))
 - **Flächen und Objekte:** Wasser, Lava, Sumpf, Eis und sieben Graybox-Objekte
 - **Gruppen:** mehrere Elemente zusammen verschieben, drehen, skalieren und kopieren
 - **Eigene Bausteine:** ein Haus oder einen Turm einmal speichern und in jedem Projekt einsetzen
@@ -40,8 +41,8 @@ Nötig ist nur ein Vulkan-Grafiktreiber. Ohne FUSE:
 1. **Insel** wählen (Umschalt + 7) und in die Mitte klicken. Das Meer entsteht gleich mit.
 2. **Berg** (Umschalt + 1) auf die Insel klicken.
 3. **Tal** (Umschalt + 3): Länge und Breite verkleinern, dann klicken und in die Talrichtung ziehen.
-4. **Wasser** (Alt + 1) im Tal aufziehen. Senken werden gefüllt, sonst liegt es knapp über dem Boden; die Höhe lässt sich rechts ändern. Das ist der See.
-5. **Lava** (Alt + 2) an anderer Stelle aufziehen.
+4. **Wasser** (Alt + 1): rechts **See** wählen und ins Tal klicken. Dann **Fluss** wählen, Punkte vom Berg bis zum See anklicken und Enter drücken.
+5. **Lava** (Alt + 2): **Teich** wählen und an eine andere Stelle klicken.
 6. **Loch** (7) in den Hang schneiden.
 7. **Testen** (F5) und durch die Welt laufen, Esc beendet.
 8. **Exportieren** (Strg + E), Godot 4 wählen, GLB in den Projektordner legen.

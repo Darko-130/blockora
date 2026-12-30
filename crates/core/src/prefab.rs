@@ -7,7 +7,8 @@ use std::path::Path;
 
 pub const EXTENSION: &str = "blockprefab";
 const MAGIC: &[u8; 8] = b"BLOCKPRE";
-const VERSION: u32 = 1;
+/// 2: Flüsse und freie Umrisse.
+const VERSION: u32 = 2;
 const MAX_ELEMENTS: usize = 10_000;
 
 /// Elemente relativ zur Mitte der Unterseite.

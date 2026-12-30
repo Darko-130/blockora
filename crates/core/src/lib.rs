@@ -17,6 +17,7 @@ pub mod project;
 pub mod road;
 pub mod surface;
 pub mod terrain;
+pub mod water;
 
 pub use brush::{Brush, BrushKind};
 pub use document::{Changes, Document, World};
@@ -30,3 +31,4 @@ pub use prefab::Prefab;
 pub use road::Road;
 pub use surface::{Surface, SurfaceKind, SurfaceShape};
 pub use terrain::{CHUNK_CELLS, GridRect, Terrain};
+pub use water::{Coast, Lake, River, Sea};
