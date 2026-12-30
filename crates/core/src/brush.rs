@@ -61,6 +61,55 @@ impl Brush {
         }
     }
 
+    /// Führt den Pinsel einmal gleichmäßig entlang der Punkte. `amount` ist die
+    /// Höhenänderung in Metern bei Heben, Senken und Rauschen.
+    pub fn along(&self, t: &mut Terrain, points: &[Vec2], amount: f32) {
+        let Some(first) = points.first() else {
+            return;
+        };
+        let legs = || {
+            let single = (points.len() == 1).then_some((*first, *first));
+            points.windows(2).map(|w| (w[0], w[1])).chain(single)
+        };
+        if matches!(self.kind, BrushKind::Smooth | BrushKind::CutHole | BrushKind::FillHole) {
+            let step = (self.radius * 0.25).max(0.5);
+            for (a, b) in legs() {
+                let n = ((a.distance(b) / step).ceil() as usize).max(1);
+                for i in 0..=n {
+                    self.dab(t, a.lerp(b, i as f32 / n as f32), 0.2);
+                }
+            }
+            return;
+        }
+        let (lo, hi) = points.iter().fold((*first, *first), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let Some(r) = self.affected(t, lo, hi) else {
+            return;
+        };
+        let half = t.half();
+        for z in r.z0..=r.z1 {
+            for x in r.x0..=r.x1 {
+                let p = Vec2::new(x as f32 - half, z as f32 - half);
+                let distance = legs().map(|(a, b)| {
+                    let ab = b - a;
+                    let k = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                    p.distance(a + ab * k)
+                });
+                let w = falloff(distance.fold(f32::INFINITY, f32::min), self.radius, self.softness);
+                if w <= 0.0 {
+                    continue;
+                }
+                let h = t.height(x, z);
+                let new = match self.kind {
+                    BrushKind::Raise => h + amount * w,
+                    BrushKind::Lower => h - amount * w,
+                    BrushKind::Flatten => h + (self.target - h) * w,
+                    _ => h + fbm(self.seed, p.x / 14.0, p.y / 14.0, 4, 0.55) * amount * w,
+                };
+                t.set_height(x, z, new);
+            }
+        }
+    }
+
     fn dab(&self, t: &mut Terrain, c: Vec2, dt: f32) {
         if matches!(self.kind, BrushKind::CutHole | BrushKind::FillHole) {
             return self.dab_hole(t, c);
@@ -266,5 +315,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn along_is_even_and_exact() {
+        let mut t = Terrain::new(256, 0.0);
+        let line = [Vec2::new(-40.0, 0.0), Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0)];
+        let mut b = Brush { kind: BrushKind::Raise, radius: 10.0, strength: 1.0, softness: 0.5, target: 0.0, seed: 1 };
+        b.along(&mut t, &line, 6.0);
+        // Auch am Knick und am Ende genau einmal gehoben.
+        for x in [-40.0, -17.0, 0.0, 40.0] {
+            assert_eq!(t.sample(x, 0.0), 6.0);
+        }
+        assert_eq!(t.sample(0.0, 11.0), 0.0);
+        (b.kind, b.target) = (BrushKind::Flatten, 2.0);
+        b.along(&mut t, &line[..1], 0.0);
+        assert_eq!(t.sample(-40.0, 0.0), 2.0);
+        b.kind = BrushKind::CutHole;
+        b.along(&mut t, &line, 0.0);
+        assert!(t.hole_at(20.0, 0.0) && !t.hole_at(20.0, 20.0));
     }
 }

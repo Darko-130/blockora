@@ -73,6 +73,16 @@ impl OrbitCam {
         self.distance = (size * 1.8).clamp(4.0, 3000.0);
     }
 
+    /// Blick über eine ganze Welt, hoch genug für ihre Berge.
+    pub fn overview(&mut self, size: f32, (lo, hi): (f32, f32)) {
+        *self = Self {
+            focus: Vec3::Y * (lo + hi) * 0.5,
+            distance: size * 0.3125 + (hi - lo) * 1.3,
+            rect: self.rect,
+            ..Self::default()
+        };
+    }
+
     fn limit(&mut self) {
         self.focus = self.focus.clamp(Vec3::splat(-6000.0), Vec3::splat(6000.0));
     }
@@ -136,6 +146,15 @@ mod tests {
         assert!(c.project(c.eye() + c.rotation() * Vec3::Z).is_none());
         let s = c.project(c.focus).expect("Fokus");
         assert!((s - c.rect.center()).length() < 0.01);
+    }
+
+    #[test]
+    fn overview_stays_above_the_mountains() {
+        let mut c = cam();
+        for (size, range) in [(256.0, (0.0, 600.0)), (1024.0, (0.0, 0.0)), (2048.0, (-500.0, 1500.0))] {
+            c.overview(size, range);
+            assert!(c.eye().y > range.1 + 20.0, "{:?}", c.eye());
+        }
     }
 
     #[test]

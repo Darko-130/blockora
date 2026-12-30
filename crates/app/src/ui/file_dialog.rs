@@ -3,11 +3,12 @@
 //! Ordner werden in einem eigenen Thread gelesen (Netzlaufwerke!).
 
 use super::{icons, theme, widgets};
-use crate::editor::Action;
+use crate::editor::{Action, Dialog};
 use crate::i18n::Lang;
 use crate::settings::{Settings, home};
 use bevy_egui::egui::{self, Align, Layout, RichText, ScrollArea, Ui};
 use blockora_core::project::{EXTENSION, OLD_EXTENSION};
+use blockora_export::import;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -18,9 +19,11 @@ pub enum Purpose {
     Save {
         then: Option<Action>,
     },
-    /// Ordner für den Export wählen, danach zurück zum Export-Dialog.
+    /// Heightmap auswählen.
+    Import,
+    /// Ordner wählen, danach zurück zu diesem Dialog.
     Folder {
-        back: Box<crate::editor::ExportForm>,
+        back: Box<Dialog>,
     },
 }
 
@@ -28,6 +31,7 @@ pub enum Outcome {
     None,
     Cancel,
     Open(PathBuf),
+    Import(PathBuf),
     Save(PathBuf),
     Folder(PathBuf),
 }
@@ -53,14 +57,14 @@ pub struct FileDialog {
     focus_name: bool,
 }
 
-fn read(dir: PathBuf, all_files: bool) -> Listing {
+fn read(dir: PathBuf, extensions: &'static [&'static str]) -> Listing {
     let mut out: Vec<Entry> = std::fs::read_dir(dir)?
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let is_dir = e.path().is_dir();
-            let fits =
-                is_dir || (all_files && e.path().extension().is_some_and(|x| x == EXTENSION || x == OLD_EXTENSION));
+            let ext = e.path().extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let fits = is_dir || extensions.contains(&ext.as_str());
             (fits && !name.starts_with('.')).then_some(Entry { name, is_dir })
         })
         .collect();
@@ -96,9 +100,12 @@ impl FileDialog {
         Self::new(Purpose::Save { then }, set.last_dir.clone(), name.to_owned())
     }
 
-    pub fn folder(form: crate::editor::ExportForm) -> Self {
-        let dir = form.directory.clone();
-        Self::new(Purpose::Folder { back: Box::new(form) }, Some(dir), String::new())
+    pub fn import(set: &Settings) -> Self {
+        Self::new(Purpose::Import, set.last_dir.clone(), String::new())
+    }
+
+    pub fn folder(dir: Option<PathBuf>, back: Dialog) -> Self {
+        Self::new(Purpose::Folder { back: Box::new(back) }, dir, String::new())
     }
 
     fn go(&mut self, dir: PathBuf) {
@@ -108,9 +115,13 @@ impl FileDialog {
         self.confirm_overwrite = false;
         self.error = None;
         let (tx, rx) = channel();
-        let all = !matches!(self.purpose, Purpose::Folder { .. });
+        let extensions: &'static [&'static str] = match self.purpose {
+            Purpose::Open | Purpose::Save { .. } => &[EXTENSION, OLD_EXTENSION],
+            Purpose::Import => &import::EXTENSIONS,
+            Purpose::Folder { .. } => &[],
+        };
         std::thread::spawn(move || {
-            let _ = tx.send(read(dir, all));
+            let _ = tx.send(read(dir, extensions));
         });
         self.rx = Some(Mutex::new(rx));
     }
@@ -119,6 +130,9 @@ impl FileDialog {
         let name = self.name.trim();
         if name.is_empty() || name.contains('/') || name == "." || name == ".." {
             return None;
+        }
+        if matches!(self.purpose, Purpose::Import) {
+            return Some(self.dir.join(name));
         }
         let ext = format!(".{EXTENSION}");
         let name = if name.ends_with(&ext)
@@ -145,7 +159,8 @@ impl FileDialog {
         ui.heading(lang.t(match self.purpose {
             Purpose::Open => "Welt öffnen|Open world",
             Purpose::Save { .. } => "Welt speichern|Save world",
-            Purpose::Folder { .. } => "Zielordner wählen|Choose target folder",
+            Purpose::Import => "Heightmap wählen|Choose heightmap",
+            Purpose::Folder { .. } => "Ordner wählen|Choose folder",
         }));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -199,7 +214,11 @@ impl FileDialog {
                         ui.colored_label(theme::DANGER, lang.io_error(e));
                     }
                     Some(Ok(list)) if list.is_empty() => {
-                        ui.weak(lang.t("Hier sind keine Welten gespeichert|No worlds saved here"));
+                        ui.weak(lang.t(match self.purpose {
+                            Purpose::Import => "Hier sind keine Heightmaps|No heightmaps here",
+                            Purpose::Folder { .. } => "Hier sind keine Ordner|No folders here",
+                            _ => "Hier sind keine Welten gespeichert|No worlds saved here",
+                        }));
                     }
                     Some(Ok(list)) => {
                         for e in list {
@@ -211,8 +230,12 @@ impl FileDialog {
                                 self.name = e.name.clone();
                                 self.confirm_overwrite = false;
                             }
-                            if !e.is_dir && r.double_clicked() && matches!(self.purpose, Purpose::Open) {
-                                out = Outcome::Open(self.dir.join(&e.name));
+                            if !e.is_dir && r.double_clicked() {
+                                match self.purpose {
+                                    Purpose::Open => out = Outcome::Open(self.dir.join(&e.name)),
+                                    Purpose::Import => out = Outcome::Import(self.dir.join(&e.name)),
+                                    _ => {}
+                                }
                             }
                         }
                     }
@@ -249,7 +272,7 @@ impl FileDialog {
         ui.add_space(6.0);
         widgets::line(ui, Layout::right_to_left(Align::Center), |ui| {
             let label = match self.purpose {
-                Purpose::Open => "Öffnen|Open",
+                Purpose::Open | Purpose::Import => "Öffnen|Open",
                 Purpose::Save { .. } if self.confirm_overwrite => "Überschreiben|Overwrite",
                 Purpose::Save { .. } => "Speichern|Save",
                 Purpose::Folder { .. } => "Diesen Ordner nehmen|Use this folder",
@@ -261,7 +284,8 @@ impl FileDialog {
                 match (&self.purpose, target) {
                     (Purpose::Folder { .. }, _) => out = Outcome::Folder(self.dir.clone()),
                     (Purpose::Open, Some(p)) if p.is_file() => out = Outcome::Open(p),
-                    (Purpose::Open, _) => {
+                    (Purpose::Import, Some(p)) if p.is_file() => out = Outcome::Import(p),
+                    (Purpose::Open | Purpose::Import, _) => {
                         self.error = Some(lang.t("Datei nicht gefunden|File not found").into());
                     }
                     (Purpose::Save { .. }, Some(p)) => {
@@ -278,7 +302,12 @@ impl FileDialog {
                 out = Outcome::Cancel;
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.label(RichText::new(format!(".{EXTENSION}")).color(theme::WEAK).small());
+                let kinds = match self.purpose {
+                    Purpose::Import => import::EXTENSIONS.map(|e| format!(".{e}")).join("  "),
+                    Purpose::Folder { .. } => String::new(),
+                    _ => format!(".{EXTENSION}"),
+                };
+                ui.label(RichText::new(kinds).color(theme::WEAK).small());
             });
         });
         if let Some(d) = next {

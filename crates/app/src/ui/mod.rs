@@ -54,7 +54,7 @@ pub fn draw(
     motion: Res<AccumulatedMouseMotion>,
     diagnostics: Res<DiagnosticsStore>,
     window: Single<&Window, With<PrimaryWindow>>,
-    mut camera: Single<&mut Camera, With<Camera3d>>,
+    mut camera: Single<&mut Camera, With<crate::view::MainCamera>>,
     mut ready: Local<bool>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
@@ -166,6 +166,16 @@ fn menu(ui: &mut egui::Ui, cx: &mut Cx) {
                 cx.ed.show_export(cx.set);
             }
             ui.separator();
+            if item(ui, "Heightmap importieren …|Import heightmap …", String::new()) {
+                cx.ed.request(Action::ShowImport, cx.jobs, cx.set);
+            }
+            if item(ui, "Mit Godot verbinden …|Connect to Godot …", String::new()) {
+                cx.ed.show_godot(cx.set);
+            }
+            if item(ui, "KI-Agent verbinden …|Connect AI agent …", String::new()) {
+                cx.ed.dialog = Some(Dialog::Agent);
+            }
+            ui.separator();
             if item(ui, "Beenden|Quit", format!("{ctrl} + Q")) {
                 cx.ed.request(Action::Quit, cx.jobs, cx.set);
             }
@@ -232,6 +242,7 @@ fn menu(ui: &mut egui::Ui, cx: &mut Cx) {
             {
                 playtest::start(cx.ed, cx.jobs, cx.cam, ui.input(|i| i.modifiers.shift));
             }
+            links(ui, cx);
             let mark = if cx.ed.doc.is_modified() { " •" } else { "" };
             let name = format!("{}{mark}", cx.ed.display_name(cx.set));
             ui.with_layout(Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
@@ -239,6 +250,28 @@ fn menu(ui: &mut egui::Ui, cx: &mut Cx) {
             });
         });
     });
+}
+
+/// Zeigt laufende Verbindungen; ein Klick öffnet den passenden Dialog.
+fn links(ui: &mut egui::Ui, cx: &mut Cx) {
+    let lang = cx.lang;
+    if let Some(live) = &cx.ed.live {
+        let current = live.synced == Some(cx.ed.doc.state());
+        let tip = if current {
+            "Godot ist auf dem neuesten Stand|Godot is up to date"
+        } else {
+            "Änderungen werden übertragen|Sending changes"
+        };
+        if widgets::link(ui, "Godot", lang.t(tip), current).clicked() {
+            cx.ed.show_godot(cx.set);
+        }
+    }
+    if cx.set.agents {
+        let tip = "KI-Agenten dürfen diese Welt bearbeiten|AI agents may edit this world";
+        if widgets::link(ui, lang.t("KI|AI"), lang.t(tip), true).clicked() {
+            cx.ed.dialog = Some(Dialog::Agent);
+        }
+    }
 }
 
 fn save_as(cx: &mut Cx) {

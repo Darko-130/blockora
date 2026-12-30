@@ -52,6 +52,10 @@ impl Plugin for ViewPlugin {
     }
 }
 
+/// Die Kamera im Fenster. Bilder für KI-Agenten entstehen mit einer zweiten.
+#[derive(Component)]
+pub struct MainCamera;
+
 #[derive(Component)]
 pub struct Sun;
 
@@ -87,6 +91,11 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// Alle Netze zeigen den aktuellen Stand.
+    pub fn is_settled(&self) -> bool {
+        self.chunks.values().all(|c| !c.dirty && c.task.is_none())
+    }
+
     /// Lokales Mesh eines Objekts, z. B. zum Anklicken.
     pub fn object_mesh(&self, id: u32) -> Option<&TriMesh> {
         self.objects.get(&id).map(|s| &s.mesh)
@@ -360,7 +369,7 @@ fn build_chunks(
     }
 }
 
-fn choose_lod(mut commands: Commands, mut scene: ResMut<Scene>, camera: Single<&Transform, With<Camera3d>>) {
+fn choose_lod(mut commands: Commands, mut scene: ResMut<Scene>, camera: Single<&Transform, With<MainCamera>>) {
     let eye = camera.translation;
     for c in scene.chunks.values_mut() {
         let d = c.center.distance(eye);

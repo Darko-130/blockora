@@ -65,7 +65,8 @@ signal zone_exited(tag: String, body: Node3D)
 func _ready() -> void:
 	for marker: Node3D in find_children("Trigger_*", "Node3D", true, false):
 		var info: Dictionary = marker.get_meta("extras", {})
-		if not info.has("size"):
+		# With the Blockora plugin the zones exist already.
+		if not info.has("size") or marker.has_node("Zone"):
 			continue
 		var tag: String = info.get("tag", "")
 		var size := Vector3(info["size"][0], info["size"][1], info["size"][2])

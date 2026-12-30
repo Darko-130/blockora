@@ -117,6 +117,8 @@ fn style(s: &mut egui::Style) {
     };
     v.widgets.noninteractive = widget(PANEL, TEXT, LINE);
     v.widgets.inactive = widget(FIELD, TEXT, Color32::TRANSPARENT);
+    // Kästchen und Reglerbahnen heben sich vom Hintergrund ab, Schaltflächen bleiben ruhig.
+    v.widgets.inactive.bg_fill = Color32::from_rgb(58, 62, 71);
     v.widgets.hovered = widget(HOVER, Color32::WHITE, Color32::TRANSPARENT);
     v.widgets.active = widget(ACCENT_BG, Color32::WHITE, ACCENT);
     v.widgets.open = widget(HOVER, Color32::WHITE, Color32::TRANSPARENT);

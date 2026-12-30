@@ -1,6 +1,6 @@
 [package]
 name = "blockora-export"
-description = "Export nach Godot, Unity und Unreal (ohne Bevy)"
+description = "Export nach Godot, Unity und Unreal, Import von Heightmaps (ohne Bevy)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,9 +10,11 @@ glam.workspace = true
 gltf-json = { version = "1.4", features = ["names", "extras"] }
 blockora-core.workspace = true
 image.workspace = true
+rayon = "1"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tiff = "0.11"
 
 [dev-dependencies]
 gltf = { version = "1.4", default-features = false, features = ["names", "extras", "utils"] }

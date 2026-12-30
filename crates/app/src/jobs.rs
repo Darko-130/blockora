@@ -5,6 +5,7 @@ use crate::physics::Physics;
 use bevy::prelude::Resource;
 use blockora_core::project::ProjectError;
 use blockora_core::{Terrain, World};
+use blockora_export::import::{ImportError, Source};
 use blockora_export::{ExportError, ExportReport};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -32,6 +33,20 @@ pub enum Done {
         terrain: Terrain,
         sea: bool,
         clear: bool,
+    },
+    HeightmapRead {
+        path: PathBuf,
+        result: Result<Source, ImportError>,
+    },
+    /// Neue Welt aus einer Heightmap.
+    Built {
+        world: Box<World>,
+        name: String,
+    },
+    /// Stand, der jetzt im Godot-Projekt liegt.
+    LiveSynced {
+        state: u64,
+        result: Result<usize, ExportError>,
     },
     Exported(Result<ExportReport, ExportError>),
     PhysicsReady(Box<Physics>),

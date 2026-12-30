@@ -19,6 +19,10 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     pub last_dir: Option<PathBuf>,
     pub export_dir: Option<PathBuf>,
+    /// Zuletzt verbundenes Godot-Projekt.
+    pub godot_project: Option<PathBuf>,
+    /// KI-Agenten dürfen die offene Welt bearbeiten.
+    pub agents: bool,
 }
 
 impl Default for Settings {
@@ -34,6 +38,8 @@ impl Default for Settings {
             recent: Vec::new(),
             last_dir: None,
             export_dir: None,
+            godot_project: None,
+            agents: false,
         }
     }
 }
@@ -61,6 +67,14 @@ pub fn autosave_dir() -> PathBuf {
 /// Hier liegen eigene Bausteine, für alle Projekte gemeinsam.
 pub fn prefab_dir() -> PathBuf {
     xdg("XDG_DATA_HOME", ".local/share").join("prefabs")
+}
+
+/// Für Sockets: gehört dem Benutzer und verschwindet beim Abmelden.
+pub fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map_or_else(|| xdg("XDG_DATA_HOME", ".local/share").join("run"), |p| p.join("blockora"))
 }
 
 impl Settings {

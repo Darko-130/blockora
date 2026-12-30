@@ -31,11 +31,26 @@ struct NodeSpec {
     extras: serde_json::Value,
 }
 
+/// Welcher Teil der Welt in die Datei kommt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    All,
+    /// Alles außer dem Terrain.
+    Elements,
+    /// Eine einzelne Terrain-Kachel.
+    Tile(usize, usize),
+}
+
+/// Anzahl der Terrain-Kacheln je Seite.
+pub fn tiles_per_side(world: &World) -> usize {
+    world.terrain.cells().div_ceil(EXPORT_CHUNK)
+}
+
 pub fn build(
     world: &World,
     engine: Engine,
     name: &str,
-    with_terrain: bool,
+    part: Part,
     progress: &dyn Fn(f32),
 ) -> Result<Glb, ExportError> {
     let mut b = Builder {
@@ -50,13 +65,17 @@ pub fn build(
     let col = if engine == Engine::Godot { "-col" } else { "" };
     let mut groups = Vec::new();
 
-    if with_terrain {
+    if part != Part::Elements {
         let gray = b.material("Graybox_Terrain", [138, 140, 144], 1.0, false);
         let t = &world.terrain;
-        let n = t.cells().div_ceil(EXPORT_CHUNK);
+        let n = tiles_per_side(world);
+        let (xs, zs) = match part {
+            Part::Tile(x, z) => (x..x + 1, z..z + 1),
+            _ => (0..n, 0..n),
+        };
         let mut children = Vec::new();
-        for cz in 0..n {
-            for cx in 0..n {
+        for cz in zs {
+            for cx in xs.clone() {
                 let mesh = t.region(cx * EXPORT_CHUNK, cz * EXPORT_CHUNK, EXPORT_CHUNK).mesh(1, false);
                 let spec = NodeSpec {
                     name: format!("Terrain_{cx:02}_{cz:02}{col}"),
@@ -70,6 +89,9 @@ pub fn build(
             progress((cz + 1) as f32 / n as f32);
         }
         groups.extend(b.group("Terrain", children)?);
+    }
+    if matches!(part, Part::Tile(..)) {
+        return b.finish_scene(name, groups);
     }
 
     // Gruppen werden eigene Knoten; ihre Mitglieder liegen relativ dazu.
@@ -146,15 +168,7 @@ pub fn build(
     }
     groups.extend(b.group("Groups", children)?);
 
-    let root = b.root.push(json::Node {
-        name: Some(name.to_owned()),
-        children: (!groups.is_empty()).then_some(groups),
-        ..Default::default()
-    });
-    let scene =
-        b.root.push(json::Scene { name: Some(name.to_owned()), nodes: vec![root], extensions: None, extras: None });
-    b.root.scene = Some(scene);
-    b.finish()
+    b.finish_scene(name, groups)
 }
 
 /// Mitte der Unterseite je Gruppe. Gruppen mit nur einem Mitglied zählen nicht.
@@ -332,6 +346,17 @@ impl Builder {
             extras: Some(extras),
             ..Default::default()
         })))
+    }
+
+    fn finish_scene(mut self, name: &str, groups: Vec<Node>) -> Result<Glb, ExportError> {
+        let root = self.root.push(json::Node {
+            name: Some(name.to_owned()),
+            children: (!groups.is_empty()).then_some(groups),
+            ..Default::default()
+        });
+        let scene = json::Scene { name: Some(name.to_owned()), nodes: vec![root], extensions: None, extras: None };
+        self.root.scene = Some(self.root.push(scene));
+        self.finish()
     }
 
     fn finish(mut self) -> Result<Glb, ExportError> {

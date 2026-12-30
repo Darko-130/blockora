@@ -16,6 +16,9 @@ Godot 4, Unity und Unreal Engine 5 weiterzuverwenden. 1 Einheit = 1 Meter.
 - **Spielmarker:** Startpunkt, Gegner, Ziel und Auslösezonen, im Export als benannte Knoten
 - **Wege:** Linie anklicken, das Terrain passt sich an
 - **Messen:** Abstand, Steigung und ob ein Sprung zu schaffen ist
+- **Heightmaps** importieren (PNG, TIFF/GeoTIFF, RAW), etwa von echten Landschaften
+- **Live in Godot:** Änderungen erscheinen von selbst in offenen Godot-Szenen ([Anleitung](docs/godot-plugin.md#deutsch))
+- **KI-Agenten:** Claude Code und andere können über MCP in der offenen Welt bauen ([Anleitung](docs/mcp.md#deutsch))
 - **Testmodus** in Ego-Sicht, Rückgängig für alles, Autosave
 
 ## Starten
@@ -74,14 +77,16 @@ Der Godot-Export ist in Godot 4.7.1 geprüft. Die Exporte für Unity und Unreal 
 | Crate | Inhalt |
 |---|---|
 | `crates/core` | Terrain, Pinsel, Landschaftsformen, Wege, Objekte, Flächen, Marker, Bausteine, Generator, Undo, Projektdatei |
-| `crates/export` | GLB, Heightmaps, Masken, Importanleitungen |
-| `crates/app` | Bevy-Ansicht, egui-Oberfläche, Testmodus mit Rapier |
+| `crates/export` | GLB, Heightmaps (Export und Import), Masken, Live-Verbindung zu Godot |
+| `crates/app` | Bevy-Ansicht, egui-Oberfläche, Testmodus mit Rapier, MCP-Server |
+| `godot/addons/blockora` | das Godot-Plugin |
 
 `core` und `export` hängen nicht von Bevy ab.
 
 ```sh
 cargo run --release -p blockora                  # starten
 cargo test --workspace                           # Tests
+GODOT=/pfad/zu/godot tests/godot/live.sh         # das Godot-Plugin prüfen
 cargo lint                                       # clippy, Warnungen sind Fehler
 GODOT=/pfad/zu/godot tests/godot/run.sh          # Export im echten Godot prüfen
 packaging/build-appimage.sh                      # AppImage nach dist/, mit `aarch64` für ARM

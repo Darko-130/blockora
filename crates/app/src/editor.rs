@@ -5,7 +5,7 @@ use crate::physics::Physics;
 use crate::settings::{Settings, autosave_dir, prefab_dir};
 use crate::ui::file_dialog::FileDialog;
 use bevy::prelude::Resource;
-use bevy_egui::egui::Pos2;
+use bevy_egui::egui::{Pos2, TextureHandle};
 use blockora_core::element::{base, bounds};
 use blockora_core::landform::SEABED_DEPTH;
 use blockora_core::object::{MAX_SIZE, MIN_SIZE};
@@ -13,11 +13,13 @@ use blockora_core::{
     BrushKind, Document, Element, ElementId, GeneratorParams, GrayObject, Landform, LandformKind, Marker, MarkerKind,
     Motion, ObjectKind, Prefab, Road, Surface, SurfaceKind, SurfaceShape, World, generator, prefab, project,
 };
-use blockora_export::{Engine, ExportOptions};
+use blockora_export::import::{self, Placement, Source};
+use blockora_export::{Engine, ExportOptions, live};
 use glam::{EulerRot, Quat, Vec2, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -47,6 +49,7 @@ pub enum Action {
     New { cells: usize, ocean: bool },
     ShowNew,
     ShowOpen,
+    ShowImport,
     Open(PathBuf),
     Quit,
 }
@@ -59,6 +62,9 @@ pub enum Dialog {
     Recover(Vec<PathBuf>),
     SavePrefab { name: String },
     DeletePrefab { name: String },
+    Import(Box<ImportForm>),
+    Godot(GodotForm),
+    Agent,
     Help,
 }
 
@@ -68,6 +74,33 @@ pub struct ExportForm {
     pub directory: PathBuf,
     pub terrain_mesh: bool,
     pub resolution: usize,
+}
+
+/// Eingelesene Heightmap mit den Einstellungen für die neue Welt.
+pub struct ImportForm {
+    pub name: String,
+    pub source: Arc<Source>,
+    pub place: Placement,
+    pub sea: bool,
+    pub sea_level: f32,
+    /// Vorschaubild und die Einstellung, zu der es gehört.
+    pub preview: Option<(bool, TextureHandle)>,
+}
+
+pub struct GodotForm {
+    pub project: Option<PathBuf>,
+    pub name: String,
+}
+
+/// Laufende Verbindung zu einem Godot-Projekt.
+pub struct Live {
+    pub project: PathBuf,
+    pub name: String,
+    /// Stand des Dokuments, der in Godot angekommen ist.
+    pub synced: Option<u64>,
+    running: bool,
+    last: Option<Instant>,
+    seen: (u64, Instant),
 }
 
 pub struct Toast {
@@ -151,10 +184,13 @@ pub struct Editor {
     pub toasts: Vec<Toast>,
     /// Neues Dokument geladen: Ansicht vollständig neu aufbauen.
     pub replaced: bool,
+    /// Die Kamera soll die neue Welt überblicken.
+    pub overview: bool,
     pub quit: bool,
     /// Die Physik ist fertig gebaut, der Testmodus kann beginnen.
     pub start_play: Option<Box<Physics>>,
     pub play_yaw: f32,
+    pub live: Option<Live>,
     autosaved_state: Option<u64>,
     last_autosave: Instant,
 }
@@ -219,9 +255,11 @@ impl Editor {
             dialog: None,
             toasts: Vec::new(),
             replaced: true,
+            overview: false,
             quit: false,
             start_play: None,
             play_yaw: 0.0,
+            live: None,
             autosaved_state: None,
             last_autosave: Instant::now(),
         }
@@ -538,7 +576,10 @@ impl Editor {
         self.measured = None;
         self.drag = Drag::None;
         self.replaced = true;
+        self.overview = true;
         self.autosaved_state = None;
+        // Eine andere Welt darf die in Godot nicht überschreiben.
+        self.live = None;
         let island = self.form(LandformKind::Island);
         island.sink_surroundings = true;
         remove_own_autosave();
@@ -562,6 +603,7 @@ impl Editor {
             }
             Action::ShowNew => self.dialog = Some(Dialog::New { cells: 1024, ocean: false }),
             Action::ShowOpen => self.dialog = Some(Dialog::File(FileDialog::open(set))),
+            Action::ShowImport => self.dialog = Some(Dialog::File(FileDialog::import(set))),
             Action::Open(path) => self.load(path, false, jobs),
             Action::Quit => {
                 remove_own_autosave();
@@ -616,6 +658,78 @@ impl Editor {
         let world = self.doc.world().clone();
         jobs.spawn("Export läuft|Exporting", false, move |p| {
             Done::Exported(blockora_export::export(&world, &opt, &|v| p.set(v)))
+        });
+    }
+
+    // --- Heightmap --------------------------------------------------------
+
+    pub fn read_heightmap(&mut self, path: PathBuf, jobs: &mut Jobs) {
+        self.dialog = None;
+        jobs.spawn("Heightmap wird gelesen|Reading heightmap", true, move |_| {
+            let result = import::read(&path);
+            Done::HeightmapRead { path, result }
+        });
+    }
+
+    pub fn build_from_heightmap(&mut self, form: &ImportForm, jobs: &mut Jobs) {
+        let (source, place, name) = (form.source.clone(), form.place, form.name.clone());
+        let level = form.sea.then_some(form.sea_level);
+        jobs.spawn("Welt wird erzeugt|Generating world", true, move |_| {
+            let mut world = Box::new(World::new(place.cells, 0.0));
+            world.terrain = source.terrain(&place);
+            if let Some(y) = level {
+                world.surfaces.insert(1, sea(place.cells, y));
+            }
+            Done::Built { world, name }
+        });
+    }
+
+    // --- Verbindung zu Godot ----------------------------------------------
+
+    pub fn show_godot(&mut self, set: &Settings) {
+        self.doc.commit();
+        let form = match &self.live {
+            Some(l) => GodotForm { project: Some(l.project.clone()), name: l.name.clone() },
+            None => GodotForm { project: set.godot_project.clone(), name: self.display_name(set) },
+        };
+        self.dialog = Some(Dialog::Godot(form));
+    }
+
+    pub fn connect_godot(&mut self, project: PathBuf, name: String, set: &mut Settings) {
+        match live::install_plugin(&project) {
+            Ok(()) => {
+                set.godot_project = Some(project.clone());
+                let seen = (self.doc.state(), Instant::now());
+                self.live = Some(Live { project, name, synced: None, running: false, last: None, seen });
+            }
+            Err(e) => {
+                let text = set.language.t("Verbindung nicht möglich|Connection not possible");
+                self.toast(format!("{text}: {}", set.language.export_error(&e)), true);
+            }
+        }
+    }
+
+    /// Überträgt die Welt, sobald sie sich kurz nicht mehr verändert hat.
+    pub fn update_live(&mut self, jobs: &mut Jobs) {
+        let state = self.doc.state();
+        let free = self.drag == Drag::None && !self.doc.is_editing() && !jobs.is_blocking();
+        let Some(l) = &mut self.live else {
+            return;
+        };
+        if l.seen.0 != state {
+            l.seen = (state, Instant::now());
+        }
+        // Godot erkennt Änderungen nur auf die Sekunde genau, daher der Mindestabstand.
+        let pause = l.last.is_none_or(|t| t.elapsed() >= Duration::from_millis(1200));
+        let quiet = l.synced.is_none() || l.seen.1.elapsed() >= Duration::from_millis(500);
+        if l.running || l.synced == Some(state) || !free || !quiet || !pause {
+            return;
+        }
+        l.running = true;
+        let (project, name, world) = (l.project.clone(), l.name.clone(), self.doc.world().clone());
+        jobs.spawn("Godot wird aktualisiert|Updating Godot", false, move |p| Done::LiveSynced {
+            state,
+            result: live::sync(&world, &project, &name, &|v| p.set(v)),
         });
     }
 
@@ -709,6 +823,47 @@ impl Editor {
                 set.recent.retain(|p| *p != path);
             }
             Done::Generated { terrain, sea, clear } => self.apply_generated(terrain, sea, clear),
+            Done::HeightmapRead { path, result: Ok(source) } => {
+                set.last_dir = path.parent().map(Path::to_owned);
+                let place = source.suggest(1024);
+                self.dialog = Some(Dialog::Import(Box::new(ImportForm {
+                    name: path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                    source: Arc::new(source),
+                    place,
+                    sea: false,
+                    sea_level: (place.low + place.high) * 0.1,
+                    preview: None,
+                })));
+            }
+            Done::HeightmapRead { path, result: Err(e) } => {
+                let text = lang.t("Import fehlgeschlagen|Import failed");
+                let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                self.toast(format!("{text}: {file}. {}", lang.import_error(&e)), true);
+            }
+            Done::Built { world, name } => {
+                self.replace_document(*world, None);
+                self.name = name;
+                self.doc.mark_unsaved();
+            }
+            Done::LiveSynced { state, result } => {
+                // Inzwischen kann getrennt oder neu verbunden worden sein.
+                let Some(l) = self.live.as_mut().filter(|l| l.running) else {
+                    return;
+                };
+                (l.running, l.last) = (false, Some(Instant::now()));
+                match result {
+                    Ok(_) => {
+                        if l.synced.replace(state).is_none() {
+                            self.toast(lang.t("Mit Godot verbunden|Connected to Godot"), false);
+                        }
+                    }
+                    Err(e) => {
+                        self.live = None;
+                        let text = lang.t("Verbindung zu Godot beendet|Connection to Godot closed");
+                        self.toast(format!("{text}: {}", lang.export_error(&e)), true);
+                    }
+                }
+            }
             Done::Exported(Ok(r)) => {
                 let text = lang.t("Exportiert nach|Exported to");
                 self.toast(format!("{text} {}", r.folder.display()), false);

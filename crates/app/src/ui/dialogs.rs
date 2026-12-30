@@ -2,10 +2,12 @@
 
 use super::file_dialog::{FileDialog, Outcome, Purpose};
 use super::{Cx, theme, widgets};
-use crate::editor::{Action, Dialog, ExportForm, autosave_title, prefab_path};
+use crate::agent;
+use crate::editor::{Action, Dialog, ExportForm, GodotForm, ImportForm, autosave_title, prefab_path};
 use bevy_egui::egui::{self, Align, Color32, Grid, Id, Layout, Modal, RichText, Ui};
-use blockora_core::terrain::WORLD_SIZES;
-use blockora_export::{Engine, ExportOptions};
+use blockora_core::terrain::{MAX_HEIGHT, MIN_HEIGHT, WORLD_SIZES};
+use blockora_export::{Engine, ExportOptions, live};
+use std::path::PathBuf;
 
 fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.add_space(10.0);
@@ -63,11 +65,15 @@ pub fn show(ctx: &egui::Context, cx: &mut Cx) {
                 Outcome::None => {}
                 Outcome::Cancel => {
                     keep = false;
-                    back_to_export(cx, f, None);
+                    back(cx, f, None);
                 }
                 Outcome::Open(p) => {
                     keep = false;
                     cx.ed.load(p, false, cx.jobs);
+                }
+                Outcome::Import(p) => {
+                    keep = false;
+                    cx.ed.read_heightmap(p, cx.jobs);
                 }
                 Outcome::Save(p) => {
                     keep = false;
@@ -79,7 +85,7 @@ pub fn show(ctx: &egui::Context, cx: &mut Cx) {
                 }
                 Outcome::Folder(p) => {
                     keep = false;
-                    back_to_export(cx, f, Some(p));
+                    back(cx, f, Some(p));
                 }
             },
             Dialog::Export(form) => keep = export(ui, cx, form),
@@ -170,6 +176,9 @@ pub fn show(ctx: &egui::Context, cx: &mut Cx) {
                     keep &= !ui.button(lang.t("Abbrechen|Cancel")).clicked();
                 });
             }
+            Dialog::Import(form) => keep = import(ui, cx, form),
+            Dialog::Godot(form) => keep = godot(ui, cx, form),
+            Dialog::Agent => keep = agents(ui, cx),
             Dialog::Help => {
                 help(ui, cx);
                 buttons(ui, |ui| keep &= !ui.button(lang.t("Schließen|Close")).clicked());
@@ -182,15 +191,210 @@ pub fn show(ctx: &egui::Context, cx: &mut Cx) {
     }
 }
 
-fn back_to_export(cx: &mut Cx, f: &mut FileDialog, dir: Option<std::path::PathBuf>) {
+/// Zurück zum Dialog, der den Ordner wissen wollte.
+fn back(cx: &mut Cx, f: &mut FileDialog, dir: Option<PathBuf>) {
     let purpose = std::mem::replace(&mut f.purpose, Purpose::Open);
     if let Purpose::Folder { back } = purpose {
-        let mut form = *back;
-        if let Some(d) = dir {
-            form.directory = d;
+        let mut dialog = *back;
+        match (&mut dialog, dir) {
+            (Dialog::Export(form), Some(d)) => form.directory = d,
+            (Dialog::Godot(form), Some(d)) => form.project = Some(d),
+            _ => {}
         }
-        cx.ed.dialog = Some(Dialog::Export(form));
+        cx.ed.dialog = Some(dialog);
     }
+}
+
+fn import(ui: &mut Ui, cx: &mut Cx, form: &mut ImportForm) -> bool {
+    const SIDE: usize = 200;
+    let lang = cx.lang;
+    let mut keep = true;
+    ui.set_width(560.0);
+    ui.heading(lang.t("Heightmap importieren|Import heightmap"));
+    ui.add_space(4.0);
+    let fresh = form.preview.as_ref().is_some_and(|(stretch, _)| *stretch == form.place.stretch);
+    if !fresh {
+        let gray = form.source.preview(SIDE, form.place.stretch);
+        let image = egui::ColorImage::from_gray([SIDE, SIDE], &gray);
+        let texture = ui.ctx().load_texture("heightmap", image, egui::TextureOptions::LINEAR);
+        form.preview = Some((form.place.stretch, texture));
+    }
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            if let Some((_, t)) = &form.preview {
+                ui.add(egui::Image::new(t).corner_radius(6));
+            }
+            let s = &form.source;
+            ui.label(RichText::new(format!("{} × {}", s.width, s.height)).small().color(theme::WEAK));
+            if s.metres {
+                let (lo, hi) = s.range;
+                let text = lang.t("Höhen in der Datei|Heights in the file");
+                ui.label(RichText::new(format!("{text}:\n{lo:.0} – {hi:.0} m")).small().color(theme::WEAK));
+            }
+        });
+        ui.add_space(10.0);
+        ui.vertical(|ui| {
+            let p = &mut form.place;
+            ui.label(lang.t("Größe|Size"));
+            let labels = WORLD_SIZES.map(|s| (s, format!("{s} m")));
+            let options: Vec<_> = labels.iter().map(|(s, l)| (*s, l.as_str())).collect();
+            widgets::segmented(ui, &mut p.cells, &options);
+            if form.source.width != form.source.height {
+                let fit = [(false, lang.t("Zuschneiden|Crop")), (true, lang.t("Strecken|Stretch"))];
+                widgets::segmented(ui, &mut p.stretch, &fit);
+            }
+            let (low, high) = (lang.t("Tiefster Punkt|Lowest point"), lang.t("Höchster Punkt|Highest point"));
+            widgets::slider(ui, low, &mut p.low, MIN_HEIGHT..=MAX_HEIGHT, " m", 0, false);
+            widgets::slider(ui, high, &mut p.high, MIN_HEIGHT..=MAX_HEIGHT, " m", 0, false);
+            widgets::slider(ui, lang.t("Glätten|Smooth"), &mut p.smooth, 0.0..=20.0, " m", 0, false);
+            ui.checkbox(&mut form.sea, lang.t("Mit Meer|With sea"));
+            if form.sea {
+                let level = lang.t("Meeresspiegel|Sea level");
+                widgets::slider(ui, level, &mut form.sea_level, p.low.min(p.high)..=p.low.max(p.high), " m", 1, false);
+            }
+        });
+    });
+    buttons(ui, |ui| {
+        if widgets::primary(ui, lang.t("Welt anlegen|Create world"), true).clicked() {
+            cx.ed.build_from_heightmap(form, cx.jobs);
+            keep = false;
+        }
+        keep &= !ui.button(lang.t("Abbrechen|Cancel")).clicked();
+    });
+    keep
+}
+
+/// Nummerierter Schritt einer Anleitung.
+fn step(ui: &mut Ui, n: u32, text: &str) {
+    ui.horizontal_top(|ui| {
+        ui.label(RichText::new(n.to_string()).font(theme::medium(13.0)).color(theme::ACCENT));
+        ui.add(egui::Label::new(text).wrap());
+    });
+}
+
+fn godot(ui: &mut Ui, cx: &mut Cx, form: &mut GodotForm) -> bool {
+    let lang = cx.lang;
+    let mut keep = true;
+    ui.set_width(480.0);
+    ui.heading(lang.t("Mit Godot verbinden|Connect to Godot"));
+    ui.label(
+        RichText::new(lang.t(
+            "Änderungen erscheinen von selbst in deinen offenen Godot-Szenen, solange die Verbindung besteht.|Changes appear in your open Godot scenes by themselves while the connection is on.",
+        ))
+        .color(theme::WEAK),
+    );
+    ui.add_space(4.0);
+    if let Some(l) = &cx.ed.live {
+        let (project, scene) =
+            (l.project.clone(), format!("res://blockora/{}.tscn", blockora_export::safe_name(&l.name)));
+        ui.label(project.display().to_string());
+        ui.add_space(6.0);
+        if live::plugin_enabled(&project) {
+            step(ui, 1, lang.t("Das Plugin ist eingeschaltet.|The plugin is switched on."));
+        } else {
+            step(ui, 1, lang.t("In Godot unter Projekt > Projekteinstellungen > Plugins „Blockora“ einschalten.|In Godot, switch on “Blockora” in Project > Project Settings > Plugins."));
+        }
+        step(
+            ui,
+            2,
+            &lang.t("Diese Szene in dein Level ziehen: #|Drag this scene into your level: #").replace('#', &scene),
+        );
+        step(ui, 3, lang.t("Eigene Knoten in deinem Level anlegen, nicht in dieser Szene. Sie wird überschrieben.|Add your own nodes to your level, not to this scene. It is overwritten."));
+        buttons(ui, |ui| {
+            keep &= !widgets::primary(ui, lang.t("Fertig|Done"), true).clicked();
+            if ui.button(lang.t("Trennen|Disconnect")).clicked() {
+                cx.ed.live = None;
+            }
+        });
+        return keep;
+    }
+    ui.label(lang.t("Godot-Projekt|Godot project"));
+    let mut choose = false;
+    widgets::line(ui, Layout::right_to_left(Align::Center), |ui| {
+        choose = ui.button(lang.t("Wählen|Choose")).clicked();
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let text = match &form.project {
+                Some(p) => p.display().to_string(),
+                None => lang.t("Noch kein Ordner gewählt|No folder chosen yet").to_owned(),
+            };
+            ui.add(egui::Label::new(text).truncate());
+        });
+    });
+    let valid = form.project.as_deref().is_some_and(live::is_project);
+    if form.project.is_some() && !valid {
+        ui.colored_label(
+            theme::DANGER,
+            lang.t("In diesem Ordner liegt keine project.godot|There is no project.godot in this folder"),
+        );
+    }
+    ui.label(lang.t("Name|Name"));
+    ui.add(widgets::field(&mut form.name).desired_width(f32::INFINITY).char_limit(60));
+    let named = !blockora_export::safe_name(&form.name).is_empty();
+    let taken = form.project.as_deref().filter(|_| named).is_some_and(|p| live::scene_path(p, &form.name).exists());
+    let note = if taken {
+        "Die Welt mit diesem Namen im Projekt wird ersetzt|The world with this name in the project is replaced"
+    } else {
+        "Blockora schreibt nach addons/blockora und blockora/|Blockora writes to addons/blockora and blockora/"
+    };
+    ui.label(RichText::new(lang.t(note)).small().color(theme::WEAK));
+    let mut connect = false;
+    buttons(ui, |ui| {
+        connect = widgets::primary(ui, lang.t("Verbinden|Connect"), valid && named).clicked();
+        keep &= !ui.button(lang.t("Abbrechen|Cancel")).clicked();
+    });
+    if let (true, Some(p)) = (connect, form.project.clone()) {
+        cx.ed.connect_godot(p, form.name.clone(), cx.set);
+    }
+    if choose {
+        let copy = GodotForm { project: form.project.clone(), name: form.name.clone() };
+        cx.ed.dialog = Some(Dialog::File(FileDialog::folder(form.project.clone(), Dialog::Godot(copy))));
+        keep = false;
+    }
+    keep
+}
+
+/// Text zum Kopieren mit Knopf.
+fn snippet(ui: &mut Ui, label: &str, copy: &str, text: &str) {
+    widgets::line(ui, Layout::right_to_left(Align::Center), |ui| {
+        if ui.button(copy).clicked() {
+            ui.ctx().copy_text(text.to_owned());
+        }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.label(label));
+    });
+    egui::Frame::new().fill(theme::BAR).corner_radius(6).inner_margin(8).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.add(egui::Label::new(RichText::new(text).monospace().size(11.5)).wrap());
+    });
+}
+
+fn agents(ui: &mut Ui, cx: &mut Cx) -> bool {
+    let lang = cx.lang;
+    ui.set_width(520.0);
+    ui.heading(lang.t("KI-Agent verbinden|Connect AI agent"));
+    ui.add(
+        egui::Label::new(
+            RichText::new(lang.t(
+                "Claude Code und andere Agenten mit MCP können dann in der offenen Welt bauen, Bilder davon ansehen, speichern und exportieren. Du siehst jeden Schritt und kannst ihn rückgängig machen.|Claude Code and other agents with MCP can then build in the open world, look at pictures of it, save and export. You see every step and can undo it.",
+            ))
+            .color(theme::WEAK),
+        )
+        .wrap(),
+    );
+    ui.add_space(4.0);
+    ui.checkbox(&mut cx.set.agents, lang.t("Agenten dürfen die offene Welt bearbeiten|Agents may edit the open world"));
+    ui.add_space(4.0);
+    let program = agent::program();
+    let copy = lang.t("Kopieren|Copy");
+    snippet(
+        ui,
+        lang.t("Claude Code, einmal im Terminal|Claude Code, once in the terminal"),
+        copy,
+        &agent::claude_command(&program),
+    );
+    snippet(ui, lang.t("Andere Programme mit MCP|Other programs with MCP"), copy, &agent::json_config(&program));
+    let mut keep = true;
+    buttons(ui, |ui| keep = !widgets::primary(ui, lang.t("Fertig|Done"), true).clicked());
+    keep
 }
 
 fn export(ui: &mut Ui, cx: &mut Cx, form: &mut ExportForm) -> bool {
@@ -265,7 +469,7 @@ fn export(ui: &mut Ui, cx: &mut Cx, form: &mut ExportForm) -> bool {
             terrain_mesh: form.terrain_mesh,
             resolution: form.resolution,
         };
-        cx.ed.dialog = Some(Dialog::File(FileDialog::folder(copy)));
+        cx.ed.dialog = Some(Dialog::File(FileDialog::folder(Some(form.directory.clone()), Dialog::Export(copy))));
         keep = false;
     }
     keep

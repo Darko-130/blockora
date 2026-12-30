@@ -3,7 +3,7 @@
 
 use blockora_core::project::ProjectError;
 use blockora_core::{BrushKind, LandformKind, MarkerKind, ObjectKind, SurfaceKind};
-use blockora_export::ExportError;
+use blockora_export::{ExportError, import::ImportError};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +62,21 @@ impl Lang {
                 .into(),
             ProjectError::Damaged(d) => {
                 format!("{} ({d})", self.t("Die Datei ist beschädigt|The file is damaged"))
+            }
+        }
+    }
+
+    pub fn import_error(self, e: &ImportError) -> String {
+        match e {
+            ImportError::Io(e) => self.io_error(e),
+            ImportError::NotSquare => self
+                .t("RAW-Dateien müssen quadratisch sein, mit 16 Bit je Punkt|RAW files must be square, with 16 bits per point")
+                .into(),
+            ImportError::Size => {
+                self.t("Das Bild ist zu klein oder zu groß|The image is too small or too large").into()
+            }
+            ImportError::Format(d) => {
+                format!("{} ({d})", self.t("Keine lesbare Heightmap|Not a readable heightmap"))
             }
         }
     }

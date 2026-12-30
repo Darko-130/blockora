@@ -214,3 +214,33 @@ fn bad_input_is_an_error() {
     assert!(matches!(export(&world(), &opt, &|_| ()), Err(ExportError::Resolution(1000))));
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn live_sync_writes_only_changes() {
+    let dir = std::env::temp_dir().join(format!("blockora-live-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    assert!(live::install_plugin(&dir).is_err(), "ohne project.godot");
+    fs::write(dir.join("project.godot"), "config_version=5\n").unwrap();
+    live::install_plugin(&dir).unwrap();
+    assert!(dir.join("addons/blockora/plugin.cfg").is_file() && !live::plugin_enabled(&dir));
+    let version = format!("version=\"{}\"", env!("CARGO_PKG_VERSION"));
+    assert!(fs::read_to_string(dir.join("addons/blockora/plugin.cfg")).unwrap().contains(&version));
+
+    let mut w = world();
+    let sync = |w: &World| live::sync(w, &dir, "Test Welt", &|_| {}).unwrap();
+    assert_eq!(sync(&w), 4 + 1 + 1, "vier Kacheln, Elemente, Szene");
+    assert_eq!(sync(&w), 0);
+    w.terrain.set_height(200, 200, 9.0);
+    assert_eq!(sync(&w), 1);
+    w.objects.clear();
+    assert_eq!(sync(&w), 1);
+    let scene = fs::read_to_string(live::scene_path(&dir, "Test Welt")).unwrap();
+    assert_eq!(scene.matches("instance=ExtResource").count(), 5);
+    // Kacheln einer früheren, größeren Welt verschwinden, fremde Dateien bleiben.
+    let folder = dir.join("blockora/Test_Welt");
+    fs::write(folder.join("terrain_05_05.glb"), "alt").unwrap();
+    fs::write(folder.join("terrain_notiz.txt"), "meins").unwrap();
+    sync(&w);
+    assert!(!folder.join("terrain_05_05.glb").exists() && folder.join("terrain_notiz.txt").exists());
+}

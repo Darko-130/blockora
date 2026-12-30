@@ -1,5 +1,6 @@
 //! Blockora: 3D-Welten als Graybox bauen, für Godot, Unity und Unreal.
 
+mod agent;
 mod camera;
 mod editor;
 mod gizmo;
@@ -31,6 +32,12 @@ fn main() -> AppExit {
         println!("Blockora {}", env!("CARGO_PKG_VERSION"));
         return AppExit::Success;
     }
+    if std::env::args().any(|a| a == "--mcp") {
+        return match agent::bridge::run() {
+            Ok(()) => AppExit::Success,
+            Err(_) => AppExit::error(),
+        };
+    }
     let window = Window {
         title: "Blockora".into(),
         name: Some("blockora".into()),
@@ -61,6 +68,7 @@ fn main() -> AppExit {
     .insert_resource(Settings::load())
     .insert_resource(Editor::new())
     .init_resource::<Jobs>()
+    .init_resource::<agent::Agent>()
     .init_resource::<camera::OrbitCam>()
     .init_resource::<playtest::Play>()
     .init_resource::<ui::viewport::Looking>()
@@ -68,7 +76,15 @@ fn main() -> AppExit {
     .add_systems(Startup, setup)
     .add_systems(
         Update,
-        (close_request, run_jobs, playtest::update, playtest::grab_cursor, place_camera, ui::viewport::draw_preview)
+        (
+            close_request,
+            run_jobs,
+            agent::run,
+            playtest::update,
+            playtest::grab_cursor,
+            place_camera,
+            ui::viewport::draw_preview,
+        )
             .chain()
             .before(view::sync_document),
     )
@@ -80,6 +96,7 @@ fn main() -> AppExit {
 fn setup(mut commands: Commands, mut egui: ResMut<EguiGlobalSettings>, mut ed: ResMut<Editor>, mut jobs: ResMut<Jobs>) {
     egui.auto_create_primary_context = false;
     commands.spawn((
+        view::MainCamera,
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
             fov: camera::FOV_Y.to_radians(),
@@ -136,13 +153,19 @@ fn run_jobs(
     mut jobs: ResMut<Jobs>,
     mut set: ResMut<Settings>,
     mut play: ResMut<playtest::Play>,
+    mut cam: ResMut<camera::OrbitCam>,
 ) {
     while let Some(done) = jobs.poll() {
         ed.finish(done, &mut jobs, &mut set);
     }
+    if std::mem::take(&mut ed.overview) {
+        let t = ed.doc.terrain();
+        cam.overview(t.cells() as f32, t.height_range());
+    }
     if let Some(p) = ed.start_play.take() {
         play.session = Some(playtest::begin(p, ed.play_yaw));
     }
+    ed.update_live(&mut jobs);
     if ed.autosave_due(&set) {
         ed.autosave_now(&mut jobs, None);
     }
@@ -151,7 +174,7 @@ fn run_jobs(
 fn place_camera(
     cam: Res<camera::OrbitCam>,
     play: Res<playtest::Play>,
-    mut camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
+    mut camera: Single<(&mut Transform, &mut Projection), With<view::MainCamera>>,
 ) {
     let (transform, projection) = &mut *camera;
     let (at, rotation, fov) = match &play.session {

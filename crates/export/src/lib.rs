@@ -8,6 +8,8 @@
 pub mod glb;
 pub mod guide;
 pub mod heightmap;
+pub mod import;
+pub mod live;
 
 use blockora_core::World;
 use blockora_core::project::write_atomic;
@@ -150,7 +152,10 @@ pub fn export(
     };
     progress(0.0);
     let with_terrain = opt.terrain_mesh || opt.engine == Engine::Godot;
-    let glb = glb::build(world, opt.engine, &name, with_terrain, &|p| progress(p * 0.6))?;
+    let glb =
+        glb::build(world, opt.engine, &name, if with_terrain { glb::Part::All } else { glb::Part::Elements }, &|p| {
+            progress(p * 0.6)
+        })?;
     write(format!("{name}.glb"), &glb.bytes)?;
     progress(0.75);
 

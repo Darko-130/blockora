@@ -20,7 +20,9 @@ shape, scale and playability, not finished graphics. 1 unit = 1 metre.
 - **Gameplay markers:** start point, enemies, goal and trigger zones, exported as named nodes
 - **Roads:** click a line and the terrain adapts to it
 - **Measuring:** distance, slope and whether a jump is possible
-- **Random worlds** from a seed
+- **Random worlds** from a seed, or real landscapes from a **heightmap** (PNG, TIFF/GeoTIFF, RAW)
+- **Live in Godot:** changes appear in your open Godot scenes by themselves ([guide](docs/godot-plugin.md))
+- **AI agents:** Claude Code and others can build in the open world over MCP ([guide](docs/mcp.md))
 - **Test mode:** walk through your world as a 1.80 m tall character
 - **Undo for everything**, autosave and recovery after a crash
 - Interface in English and German
@@ -89,6 +91,7 @@ You need stable Rust. On Debian and Ubuntu, also install `libwayland-dev libxkbc
 ```sh
 cargo run --release -p blockora                  # run
 cargo test --workspace                           # tests
+GODOT=/path/to/godot tests/godot/live.sh         # check the Godot plugin
 cargo lint                                       # clippy, warnings are errors
 GODOT=/path/to/godot tests/godot/run.sh          # check the export in Godot
 packaging/build-appimage.sh                      # AppImage in dist/, add `aarch64` for ARM
@@ -97,8 +100,9 @@ packaging/build-appimage.sh                      # AppImage in dist/, add `aarch
 | Crate | Contents |
 |---|---|
 | `crates/core` | terrain, brushes, landforms, roads, objects, surfaces, markers, prefabs, generator, undo, project files |
-| `crates/export` | GLB, heightmaps, masks, import guides |
-| `crates/app` | Bevy view, egui interface, test mode with Rapier |
+| `crates/export` | GLB, heightmaps (export and import), masks, live connection to Godot |
+| `crates/app` | Bevy view, egui interface, test mode with Rapier, MCP server |
+| `godot/addons/blockora` | the Godot plugin |
 
 `core` and `export` do not depend on Bevy.
 

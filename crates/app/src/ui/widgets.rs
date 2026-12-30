@@ -102,6 +102,17 @@ pub fn labeled(ui: &mut Ui, icon: Icon, label: &str, accent: bool, enabled: bool
     .inner
 }
 
+/// Kleine Anzeige einer Verbindung: grüner Punkt, wenn alles übertragen ist.
+pub fn link(ui: &mut Ui, label: &str, tip: &str, current: bool) -> Response {
+    let g = ui.painter().layout_no_wrap(label.to_owned(), theme::medium(12.0), theme::TEXT);
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(g.size().x + 28.0, 26.0), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(rect, 6, if r.hovered() { theme::HOVER } else { theme::FIELD });
+    p.circle_filled(rect.left_center() + Vec2::new(12.0, 0.0), 3.5, if current { theme::ACCENT } else { theme::WEAK });
+    p.galley(rect.left_center() + Vec2::new(21.0, -g.size().y * 0.5), g, theme::TEXT);
+    r.on_hover_text(tip)
+}
+
 /// Eine Zeile in fester Höhe. `with_layout` allein nähme die ganze restliche
 /// Höhe, und Fenster würden dadurch nie wieder kleiner.
 pub fn line(ui: &mut Ui, layout: Layout, add: impl FnOnce(&mut Ui)) {

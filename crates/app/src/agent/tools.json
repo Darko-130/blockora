@@ -1,0 +1,262 @@
+[
+  {
+    "name": "get_world",
+    "description": "Overview of the world open in Blockora: name, size, height range, unsaved changes, what the user has selected, and all elements with id, type, position, size and group. Call this first.",
+    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+    "annotations": { "readOnlyHint": true }
+  },
+  {
+    "name": "screenshot",
+    "description": "Renders the world and returns a picture. Use it to check your work. Without arguments it shows what the user sees. pitch -90 is a map view from above with -Z at the top.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "center": { "$ref": "#/$defs/point", "description": "Ground point [x, z] in the middle of the picture" },
+        "distance": { "type": "number", "minimum": 2, "maximum": 4000, "description": "Distance of the camera from the center in metres. About 1.1 times the width of the area you want to see" },
+        "yaw": { "type": "number", "description": "0 looks towards -Z, 90 towards -X" },
+        "pitch": { "type": "number", "minimum": -90, "maximum": 20, "description": "-90 straight down, 0 horizontal" }
+      },
+      "additionalProperties": false,
+      "$defs": { "point": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 } }
+    },
+    "annotations": { "readOnlyHint": true }
+  },
+  {
+    "name": "get_heights",
+    "description": "Ground height in metres at the given points, null where the terrain has a hole.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "points": { "type": "array", "minItems": 1, "maxItems": 2000, "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }, "description": "List of [x, z]" }
+      },
+      "required": ["points"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": true }
+  },
+  {
+    "name": "measure",
+    "description": "Measures from one point to another: distance, height difference, slope, and whether the 1.80 m test character can jump across.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "from": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "[x, y, z]" },
+        "to": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "[x, y, z]" }
+      },
+      "required": ["from", "to"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": true }
+  },
+  {
+    "name": "new_world",
+    "description": "Starts an empty world. Fails if the open world has unsaved changes; save it first.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "size": { "type": "integer", "enum": [256, 512, 1024, 2048], "description": "Side length in metres, default 1024" },
+        "ocean": { "type": "boolean", "description": "Sea level at y = 0 with the sea bed 10 m below, default false" }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "generate_terrain",
+    "description": "Replaces the whole terrain with a random landscape. The water level is at y = 0.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "seed": { "type": "integer", "minimum": 0 },
+        "mountains": { "type": "number", "minimum": 0, "maximum": 1, "description": "Default 0.5" },
+        "water": { "type": "number", "minimum": 0, "maximum": 1, "description": "Share of water, default 0.35" },
+        "roughness": { "type": "number", "minimum": 0, "maximum": 1, "description": "Default 0.4" },
+        "island": { "type": "boolean", "description": "Land ends in the sea on all sides, default true" },
+        "remove_elements": { "type": "boolean", "description": "Also remove all objects, surfaces and markers, default false" }
+      },
+      "additionalProperties": false
+    },
+    "annotations": { "destructiveHint": true }
+  },
+  {
+    "name": "add_landform",
+    "description": "Forms a mountain, hill, valley, canyon, crater, plateau, island or riverbed in the terrain. The height is added to the existing ground.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["mountain", "hill", "valley", "canyon", "crater", "plateau", "island", "riverbed"] },
+        "x": { "type": "number" },
+        "z": { "type": "number" },
+        "radius": { "type": "number", "minimum": 3, "maximum": 1000, "description": "Radius, or half the length of valley, canyon and riverbed" },
+        "width": { "type": "number", "minimum": 2, "maximum": 1000, "description": "Only valley, canyon and riverbed" },
+        "height": { "type": "number", "minimum": 0.5, "maximum": 500, "description": "Height or depth, always positive" },
+        "angle": { "type": "number", "description": "Direction of valley, canyon and riverbed: 0 along Z, 90 along X" },
+        "variation": { "type": "number", "minimum": 0, "maximum": 1, "description": "Irregular shape, 0 is perfectly regular" },
+        "seed": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["type", "x", "z"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "sculpt",
+    "description": "Applies a brush along a line of points (one point is a single dab). raise and lower change the ground by `amount` metres, flatten moves it to `height`, noise adds bumps of up to `amount`, smooth evens it out, cut_hole makes a real opening, fill_hole closes it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "brush": { "type": "string", "enum": ["raise", "lower", "smooth", "flatten", "noise", "cut_hole", "fill_hole"] },
+        "points": { "type": "array", "minItems": 1, "maxItems": 500, "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }, "description": "List of [x, z]" },
+        "radius": { "type": "number", "minimum": 0.5, "maximum": 300 },
+        "amount": { "type": "number", "minimum": 0, "maximum": 500, "description": "Metres, default 5" },
+        "height": { "type": "number", "description": "Target height for flatten, default is the ground at the first point" },
+        "softness": { "type": "number", "minimum": 0, "maximum": 1, "description": "Share of the radius that fades out, default 0.7" },
+        "seed": { "type": "integer", "minimum": 0, "description": "Only noise" }
+      },
+      "required": ["brush", "points", "radius"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "build_road",
+    "description": "Builds a road through the points. The terrain adapts: level across its width, gentle slopes along it. Returns length and steepest slope.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "points": { "type": "array", "minItems": 2, "maxItems": 500, "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }, "description": "List of [x, z]" },
+        "width": { "type": "number", "minimum": 1, "maximum": 60, "description": "Default 6" },
+        "shoulder": { "type": "number", "minimum": 0.5, "maximum": 100, "description": "Width of the slope on each side, default 8" },
+        "smoothing": { "type": "number", "minimum": 0, "maximum": 300, "description": "Length over which slopes are evened out, default 40" }
+      },
+      "required": ["points"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "add_elements",
+    "description": "Places objects, surfaces and gameplay markers. Everything stands on the ground unless y is given. Position is the middle of the underside. The front of objects and markers faces -Z at yaw 0. Returns the new ids.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "elements": { "type": "array", "minItems": 1, "maxItems": 1000, "items": { "$ref": "#/$defs/element" } },
+        "group": { "type": "boolean", "description": "Put all of them into one new group, for example a house, default false" }
+      },
+      "required": ["elements"],
+      "additionalProperties": false,
+      "$defs": {
+        "element": {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "enum": ["cube", "ramp", "stairs", "cylinder", "wall", "arch", "bridge", "water", "lava", "swamp", "ice", "start", "enemy", "goal", "trigger"] },
+            "x": { "type": "number" },
+            "y": { "type": "number", "description": "Absolute height. Default: on the ground; surfaces fill a basin if there is one" },
+            "z": { "type": "number" },
+            "size": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3, "description": "Metres: [x, y, z] for objects and triggers, [x, z] for surfaces" },
+            "yaw": { "type": "number", "description": "Degrees, counter-clockwise seen from above" },
+            "tag": { "type": "string", "maxLength": 40, "description": "Surfaces and markers: name that arrives in the game engine" },
+            "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "description": "Only surfaces" },
+            "shape": { "type": "string", "enum": ["ellipse", "rect"], "description": "Only surfaces, default ellipse" }
+          },
+          "required": ["type", "x", "z"],
+          "additionalProperties": false
+        }
+      }
+    }
+  },
+  {
+    "name": "update_elements",
+    "description": "Changes existing elements. Only the given fields change; y stays the same when only x and z are given.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "elements": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "integer" },
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "z": { "type": "number" },
+              "on_ground": { "type": "boolean", "description": "Put it on the ground at its (new) position" },
+              "size": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 3 },
+              "yaw": { "type": "number" },
+              "tag": { "type": "string", "maxLength": 40 },
+              "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+              "shape": { "type": "string", "enum": ["ellipse", "rect"] }
+            },
+            "required": ["id"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["elements"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "delete_elements",
+    "description": "Removes elements from the world.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "ids": { "type": "array", "minItems": 1, "items": { "type": "integer" } } },
+      "required": ["ids"],
+      "additionalProperties": false
+    },
+    "annotations": { "destructiveHint": true }
+  },
+  {
+    "name": "group_elements",
+    "description": "Puts elements into one new group, or takes them out of their groups.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "ids": { "type": "array", "minItems": 1, "items": { "type": "integer" } },
+        "ungroup": { "type": "boolean", "description": "Default false" }
+      },
+      "required": ["ids"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "undo",
+    "description": "Takes back the last steps. Every tool call that changes the world is one step. Steps of the user count too.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "steps": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Default 1" } },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "redo",
+    "description": "Repeats steps that were taken back.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "steps": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Default 1" } },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "save_world",
+    "description": "Saves the project. A path is needed only if the world has never been saved or should get a new file. Existing other files are not overwritten.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "path": { "type": "string", "description": "Absolute path ending in .blockora" } },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "export_world",
+    "description": "Exports for a game engine into <directory>/<name>_<engine>/. Files of an earlier export with the same name are replaced.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "engine": { "type": "string", "enum": ["godot", "unity", "unreal"] },
+        "directory": { "type": "string", "description": "Absolute path of an existing folder" },
+        "name": { "type": "string", "description": "Default is the name of the world" }
+      },
+      "required": ["engine", "directory"],
+      "additionalProperties": false
+    }
+  }
+]
