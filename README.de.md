@@ -7,6 +7,17 @@ Godot 4, Unity und Unreal Engine 5 weiterzuverwenden. 1 Einheit = 1 Meter.
 
 ![Editor mit Insel, Berg, See, Lava, Loch und Brücke](docs/editor.png)
 
+## Funktionen
+
+- **Terrain:** Pinsel, Rampen, acht Landschaftsformen, echte Löcher, Zufallswelten
+- **Flächen und Objekte:** Wasser, Lava, Sumpf, Eis und sieben Graybox-Objekte
+- **Gruppen:** mehrere Elemente zusammen verschieben, drehen, skalieren und kopieren
+- **Eigene Bausteine:** ein Haus oder einen Turm einmal speichern und in jedem Projekt einsetzen
+- **Spielmarker:** Startpunkt, Gegner, Ziel und Auslösezonen, im Export als benannte Knoten
+- **Wege:** Linie anklicken, das Terrain passt sich an
+- **Messen:** Abstand, Steigung und ob ein Sprung zu schaffen ist
+- **Testmodus** in Ego-Sicht, Rückgängig für alles, Autosave
+
 ## Starten
 
 Das AppImage gibt es unter [Releases](../../releases).
@@ -44,13 +55,17 @@ Alle Tastenkürzel stehen in [SHORTCUTS.md](SHORTCUTS.md). F1 zeigt sie in der A
 | Unity | ohne `-col` | RAW, 16 Bit, 2ⁿ+1 | PNG, Terrain-Holes-Auflösung |
 | Unreal 5 | ohne `-col` | PNG, 16 Bit, z. B. 1009 oder 2017 | PNG, Landscape-Auflösung |
 
+Gruppen werden zu Elternknoten (`Group_01`), Marker zu leeren Knoten wie `Enemy_01` mit ihrem Tag. Sie stehen
+auch in der exportierten `*_info.json`. Für Godot macht `blockora_zones.gd` aus Auslösern echte `Area3D`-Zonen.
+
 Jeder Export enthält eine `IMPORT.md` mit den konkreten Zahlen für die jeweilige Engine.
 
 Der Godot-Export ist in Godot 4.7.1 geprüft. Die Exporte für Unity und Unreal sind dort noch nicht getestet.
 
 ## Dateien
 
-- Projekte: `*.blockora`, werden atomar gespeichert
+- Projekte: `*.blockora`, werden atomar gespeichert (0.2 öffnet Dateien aus 0.1, umgekehrt nicht)
+- Bausteine: `~/.local/share/blockora/prefabs/`
 - Einstellungen: `~/.config/blockora/settings.json`
 - Autosave: `~/.local/share/blockora/autosave/`, wird nach einem Absturz beim Start angeboten
 
@@ -58,7 +73,7 @@ Der Godot-Export ist in Godot 4.7.1 geprüft. Die Exporte für Unity und Unreal 
 
 | Crate | Inhalt |
 |---|---|
-| `crates/core` | Terrain, Pinsel, Landschaftsformen, Objekte, Flächen, Generator, Undo, Projektdatei |
+| `crates/core` | Terrain, Pinsel, Landschaftsformen, Wege, Objekte, Flächen, Marker, Bausteine, Generator, Undo, Projektdatei |
 | `crates/export` | GLB, Heightmaps, Masken, Importanleitungen |
 | `crates/app` | Bevy-Ansicht, egui-Oberfläche, Testmodus mit Rapier |
 

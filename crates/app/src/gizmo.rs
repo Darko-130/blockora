@@ -4,8 +4,9 @@ use crate::camera::OrbitCam;
 use crate::editor::GizmoMode;
 use crate::ui::theme;
 use bevy_egui::egui::{Color32, Painter, Pos2, Stroke, epaint::PathShape};
+use blockora_core::element::{self, yaw_of};
 use blockora_core::object::{MAX_SIZE, MIN_SIZE};
-use blockora_core::{GrayObject, Surface};
+use blockora_core::{Element, Motion};
 use glam::{Quat, Vec2, Vec3};
 
 const LENGTH: f32 = 86.0;
@@ -20,38 +21,83 @@ pub enum Handle {
     Center,
 }
 
-/// Gemeinsame Sicht auf Objekte und Flächen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Object,
+    Surface,
+    /// Marker mit Ausdehnung.
+    Zone,
+    /// Marker ohne Ausdehnung.
+    Point,
+    /// Mehrere Elemente; nur reine Objektgruppen lassen sich kippen.
+    Several {
+        tilt: bool,
+    },
+}
+
+/// Gemeinsame Sicht auf die Auswahl.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Target {
     pub position: Vec3,
     pub rotation: Quat,
     pub size: Vec3,
-    pub is_surface: bool,
+    /// Gleichmäßige Skalierung seit dem Anfassen, nur bei mehreren Elementen.
+    factor: f32,
+    kind: Kind,
 }
 
 impl Target {
-    pub fn object(o: &GrayObject) -> Self {
-        Self { position: o.position, rotation: o.rotation, size: o.size, is_surface: false }
+    pub fn element(e: &Element) -> Self {
+        let position = e.position();
+        let (rotation, size, kind) = match e {
+            Element::Object(o) => (o.rotation, o.size, Kind::Object),
+            Element::Surface(s) => {
+                (Quat::from_rotation_y(s.yaw.to_radians()), Vec3::new(s.size.x, 0.0, s.size.y), Kind::Surface)
+            }
+            Element::Marker(m) => (m.rotation(), m.size, if m.kind.is_zone() { Kind::Zone } else { Kind::Point }),
+        };
+        Self { position, rotation, size, factor: 1.0, kind }
     }
 
-    pub fn surface(s: &Surface) -> Self {
-        Self {
-            position: s.position,
-            rotation: Quat::from_rotation_y(s.yaw.to_radians()),
-            size: Vec3::new(s.size.x, 0.0, s.size.y),
-            is_surface: true,
+    /// Ein Element direkt, mehrere über ihre gemeinsame Hüllbox.
+    pub fn of(elements: &[(blockora_core::ElementId, Element)]) -> Option<Self> {
+        if let [(_, e)] = elements {
+            return Some(Self::element(e));
+        }
+        let b = element::bounds(elements.iter().map(|(_, e)| e))?;
+        let tilt = elements.iter().all(|(_, e)| e.can_tilt());
+        Some(Self {
+            position: element::base(b),
+            rotation: Quat::IDENTITY,
+            size: b.1 - b.0,
+            factor: 1.0,
+            kind: Kind::Several { tilt },
+        })
+    }
+
+    /// Überträgt den Zustand auf ein einzelnes Element derselben Art.
+    pub fn write(&self, e: &mut Element) {
+        match e {
+            Element::Object(o) => (o.position, o.rotation, o.size) = (self.position, self.rotation, self.size),
+            Element::Surface(s) => {
+                s.position = self.position;
+                s.size = Vec2::new(self.size.x, self.size.z);
+                s.yaw = yaw_of(self.rotation);
+            }
+            Element::Marker(m) => {
+                m.position = self.position;
+                m.yaw = yaw_of(self.rotation);
+                if m.kind.is_zone() {
+                    m.size = self.size;
+                }
+            }
         }
     }
 
-    pub fn write_object(&self, o: &mut GrayObject) {
-        (o.position, o.rotation, o.size) = (self.position, self.rotation, self.size);
-    }
-
-    pub fn write_surface(&self, s: &mut Surface) {
-        s.position = self.position;
-        s.size = Vec2::new(self.size.x, self.size.z);
-        let f = self.rotation * Vec3::X;
-        s.yaw = (-f.z).atan2(f.x).to_degrees();
+    /// Bewegung vom Zustand `self` zum Zustand `new`.
+    pub fn motion_to(&self, new: &Target) -> Motion {
+        let rotation = new.rotation * self.rotation.inverse();
+        Motion { pivot: self.position, rotation, factor: new.factor, offset: new.position - self.position }
     }
 
     fn center(&self) -> Vec3 {
@@ -91,10 +137,12 @@ fn axis(mode: GizmoMode, t: &Target, h: Handle) -> Vec3 {
 
 fn handles(mode: GizmoMode, t: &Target) -> &'static [Handle] {
     use Handle::*;
-    match (mode, t.is_surface) {
-        (GizmoMode::Rotate, true) => &[Y],
-        (GizmoMode::Rotate, false) => &[X, Y, Z],
-        (GizmoMode::Scale, true) => &[X, Z, Center],
+    match (mode, t.kind) {
+        (GizmoMode::Rotate, Kind::Object | Kind::Several { tilt: true }) => &[X, Y, Z],
+        (GizmoMode::Rotate, _) => &[Y],
+        (GizmoMode::Scale, Kind::Surface) => &[X, Z, Center],
+        (GizmoMode::Scale, Kind::Several { .. }) => &[Center],
+        (GizmoMode::Scale, Kind::Point) => &[],
         _ => &[X, Y, Z, Center],
     }
 }
@@ -137,7 +185,7 @@ pub fn pick(cam: &OrbitCam, mode: GizmoMode, t: &Target, mouse: Pos2) -> Option<
     let c = t.center();
     let sc = cam.project(c)?;
     let len = cam.world_per_point(c) * LENGTH;
-    if mode != GizmoMode::Rotate && (mouse - sc).length() < 11.0 {
+    if handles(mode, t).contains(&Handle::Center) && (mouse - sc).length() < 11.0 {
         return Some(Handle::Center);
     }
     handles(mode, t)
@@ -179,6 +227,16 @@ impl GizmoDrag {
         let now = grab(cam, self.mode, &self.start, self.handle, mouse)?;
         match self.mode {
             GizmoMode::Move => {
+                // Mehrere Elemente rücken um ganze Rasterschritte, damit sie zueinander passen
+                // und auf dem Raster bleiben, auch wenn ihre gemeinsame Mitte daneben liegt.
+                if matches!(t.kind, Kind::Several { .. }) {
+                    let d = now - self.grab;
+                    t.position += match self.handle {
+                        Handle::Center => Vec3::new(snap(d.x, s.grid), 0.0, snap(d.z, s.grid)),
+                        h => axis(self.mode, &t, h) * snap(d.x, s.grid),
+                    };
+                    return Some(t);
+                }
                 let p = &mut t.position;
                 if self.handle == Handle::Center {
                     p.x = snap(p.x + now.x - self.grab.x, s.grid);
@@ -201,8 +259,15 @@ impl GizmoDrag {
                 t.position = c + q * (t.position - c);
             }
             GizmoMode::Scale => {
-                let lo = if t.is_surface { 1.0 } else { MIN_SIZE };
-                let hi = if t.is_surface { 5000.0 } else { MAX_SIZE };
+                let flat = t.kind == Kind::Surface;
+                if matches!(t.kind, Kind::Several { .. }) {
+                    let f = ((self.grab.y - now.y + now.x - self.grab.x) * 0.01).exp();
+                    t.factor = snap(f, s.grid.map(|_| 0.1)).clamp(0.1, 20.0);
+                    t.size *= t.factor;
+                    return Some(t);
+                }
+                let lo = if flat { 1.0 } else { MIN_SIZE };
+                let hi = if flat { 5000.0 } else { MAX_SIZE };
                 let fit = |v: f32| snap(v, s.grid).clamp(s.grid.unwrap_or(lo).max(lo), hi);
                 let d = now.x - self.grab.x;
                 match self.handle {
@@ -213,7 +278,7 @@ impl GizmoDrag {
                         let f = ((self.grab.y - now.y + now.x - self.grab.x) * 0.01).exp();
                         t.size.x = fit(t.size.x * f);
                         t.size.z = fit(t.size.z * f);
-                        if !t.is_surface {
+                        if !flat {
                             t.size.y = fit(t.size.y * f);
                         }
                     }
@@ -221,6 +286,11 @@ impl GizmoDrag {
             }
         }
         Some(t)
+    }
+
+    /// Zustand beim Anfassen.
+    pub fn start(&self) -> &Target {
+        &self.start
     }
 
     pub fn handle(&self) -> Handle {
@@ -269,7 +339,7 @@ pub fn draw(p: &Painter, cam: &OrbitCam, mode: GizmoMode, t: &Target, hot: Optio
 mod tests {
     use super::*;
     use bevy_egui::egui::Rect;
-    use blockora_core::ObjectKind;
+    use blockora_core::{ElementId, GrayObject, ObjectKind, Surface};
 
     fn setup() -> (OrbitCam, Target) {
         let cam = OrbitCam {
@@ -277,7 +347,7 @@ mod tests {
             rect: Rect::from_min_max(Pos2::ZERO, Pos2::new(1200.0, 800.0)),
             ..Default::default()
         };
-        (cam, Target::object(&GrayObject::new(ObjectKind::Cube, Vec3::ZERO)))
+        (cam, Target::element(&Element::Object(GrayObject::new(ObjectKind::Cube, Vec3::ZERO))))
     }
 
     const FREE: Snap = Snap { grid: None, angle: None };
@@ -314,8 +384,33 @@ mod tests {
         let r = d.update(&cam, to, FREE).expect("Ziel");
         assert!((r.rotation * Vec3::X - Vec3::NEG_Z).length() < 0.01);
         assert!((r.center() - c).length() < 1e-4);
-        let mut s = Surface::new(blockora_core::SurfaceKind::Lava, Vec3::ZERO, Vec2::ONE);
-        r.write_surface(&mut s);
-        assert!((s.yaw - 90.0).abs() < 0.5);
+        let mut s = Element::Surface(Surface::new(blockora_core::SurfaceKind::Lava, Vec3::ZERO, Vec2::ONE));
+        r.write(&mut s);
+        assert!(matches!(s, Element::Surface(s) if (s.yaw - 90.0).abs() < 0.5));
+    }
+
+    #[test]
+    fn several_elements_move_in_whole_steps_and_keep_their_layout() {
+        let (cam, _) = setup();
+        let cube = |x: f32| Element::Object(GrayObject::new(ObjectKind::Cube, Vec3::X * x));
+        // Gemeinsame Mitte bei 1,25: neben dem Raster.
+        let all = [(ElementId::Object(1), cube(0.0)), (ElementId::Object(2), cube(2.5))];
+        let t = Target::of(&all).expect("Auswahl");
+        let c = t.center();
+        let (from, to) = (cam.project(c + Vec3::X * 1.5), cam.project(c + Vec3::X * 3.6));
+        let (from, to) = (from.expect("sichtbar"), to.expect("sichtbar"));
+        let d = begin(&cam, GizmoMode::Move, t, Handle::X, from).expect("Griff");
+        let new = d.update(&cam, to, Snap { grid: Some(0.5), angle: None }).expect("Ziel");
+        let m = d.start().motion_to(&new);
+        let moved: Vec<Vec3> = all
+            .iter()
+            .map(|(_, e)| {
+                let mut e = e.clone();
+                e.apply(&m);
+                e.position()
+            })
+            .collect();
+        assert!((moved[0] - Vec3::X * 2.0).length() < 1e-4 && (moved[1] - Vec3::X * 4.5).length() < 1e-4);
+        assert_eq!(pick(&cam, GizmoMode::Scale, &t, from), None);
     }
 }

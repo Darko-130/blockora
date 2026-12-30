@@ -1,6 +1,8 @@
 //! Welt plus Änderungsverlauf. Jede Bearbeitung läuft über [`Document`], damit
 //! Undo/Redo lückenlos ist und die Ansicht weiß, was neu zu zeichnen ist.
 
+use crate::element::{Element, ElementId};
+use crate::marker::Marker;
 use crate::object::GrayObject;
 use crate::surface::Surface;
 use crate::terrain::{GridRect, Terrain};
@@ -15,11 +17,17 @@ pub struct World {
     pub terrain: Terrain,
     pub surfaces: BTreeMap<u32, Surface>,
     pub objects: BTreeMap<u32, GrayObject>,
+    pub markers: BTreeMap<u32, Marker>,
 }
 
 impl World {
     pub fn new(cells: usize, height: f32) -> Self {
-        Self { terrain: Terrain::new(cells, height), surfaces: BTreeMap::new(), objects: BTreeMap::new() }
+        Self {
+            terrain: Terrain::new(cells, height),
+            surfaces: BTreeMap::new(),
+            objects: BTreeMap::new(),
+            markers: BTreeMap::new(),
+        }
     }
 }
 
@@ -29,11 +37,12 @@ pub struct Changes {
     pub chunks: BTreeSet<(usize, usize)>,
     pub surfaces: BTreeSet<u32>,
     pub objects: BTreeSet<u32>,
+    pub markers: BTreeSet<u32>,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.chunks.is_empty() && self.surfaces.is_empty() && self.objects.is_empty()
+        self.chunks.is_empty() && self.surfaces.is_empty() && self.objects.is_empty() && self.markers.is_empty()
     }
 }
 
@@ -49,6 +58,7 @@ enum Edit {
     Tiles(Vec<((usize, usize), Tile)>),
     Surface(u32, Option<Surface>),
     Object(u32, Option<GrayObject>),
+    Marker(u32, Option<Marker>),
 }
 
 struct Entry {
@@ -66,6 +76,7 @@ struct Pending {
     tiles: HashMap<(usize, usize), Tile>,
     surfaces: BTreeMap<u32, Option<Surface>>,
     objects: BTreeMap<u32, Option<GrayObject>>,
+    markers: BTreeMap<u32, Option<Marker>>,
 }
 
 pub struct Document {
@@ -82,7 +93,9 @@ pub struct Document {
 
 impl Document {
     pub fn new(world: World) -> Self {
-        let next_id = world.surfaces.keys().chain(world.objects.keys()).max().map_or(1, |m| m.saturating_add(1));
+        // Elemente und Gruppen teilen sich einen Nummernkreis.
+        let ids = world.surfaces.keys().chain(world.objects.keys()).chain(world.markers.keys()).copied();
+        let next_id = ids.chain(world.elements().map(|(_, g)| g)).max().map_or(1, |m| m.saturating_add(1));
         let mut doc = Self {
             world,
             undo: VecDeque::new(),
@@ -134,6 +147,7 @@ impl Document {
         self.changes.chunks.extend(t.chunks_touching(t.full_rect()));
         self.changes.surfaces.extend(self.world.surfaces.keys());
         self.changes.objects.extend(self.world.objects.keys());
+        self.changes.markers.extend(self.world.markers.keys());
     }
 
     // --- Bearbeiten -------------------------------------------------------
@@ -183,6 +197,43 @@ impl Document {
         self.changes.surfaces.insert(id);
     }
 
+    /// Setzt oder entfernt (`None`) einen Marker.
+    pub fn set_marker(&mut self, id: u32, value: Option<Marker>) {
+        let old = swap_entry(&mut self.world.markers, id, value);
+        self.pending().markers.entry(id).or_insert(old);
+        self.changes.markers.insert(id);
+    }
+
+    pub fn add(&mut self, e: Element) -> ElementId {
+        match e {
+            Element::Object(o) => ElementId::Object(self.add_object(o)),
+            Element::Surface(s) => ElementId::Surface(self.add_surface(s)),
+            Element::Marker(m) => {
+                let id = self.new_id();
+                self.set_marker(id, Some(m));
+                ElementId::Marker(id)
+            }
+        }
+    }
+
+    pub fn remove(&mut self, id: ElementId) {
+        match id {
+            ElementId::Object(i) => self.set_object(i, None),
+            ElementId::Surface(i) => self.set_surface(i, None),
+            ElementId::Marker(i) => self.set_marker(i, None),
+        }
+    }
+
+    /// Ersetzt ein vorhandenes Element. Die Art muss zur Kennung passen, sonst passiert nichts.
+    pub fn replace(&mut self, id: ElementId, e: Element) {
+        match (id, e) {
+            (ElementId::Object(i), Element::Object(o)) => self.set_object(i, Some(o)),
+            (ElementId::Surface(i), Element::Surface(s)) => self.set_surface(i, Some(s)),
+            (ElementId::Marker(i), Element::Marker(m)) => self.set_marker(i, Some(m)),
+            _ => {}
+        }
+    }
+
     pub fn add_object(&mut self, o: GrayObject) -> u32 {
         let id = self.new_id();
         self.set_object(id, Some(o));
@@ -195,7 +246,8 @@ impl Document {
         id
     }
 
-    fn new_id(&mut self) -> u32 {
+    /// Unbenutzte Nummer für ein Element oder eine Gruppe.
+    pub fn new_id(&mut self) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
         id
@@ -230,6 +282,11 @@ impl Document {
                 edits.push(Edit::Object(id, old));
             }
         }
+        for (id, old) in p.markers {
+            if self.world.markers.get(&id) != old.as_ref() {
+                edits.push(Edit::Marker(id, old));
+            }
+        }
         if edits.is_empty() {
             return false;
         }
@@ -255,6 +312,7 @@ impl Document {
         let mut edits = vec![Edit::Tiles(p.tiles.into_iter().collect())];
         edits.extend(p.surfaces.into_iter().map(|(id, s)| Edit::Surface(id, s)));
         edits.extend(p.objects.into_iter().map(|(id, o)| Edit::Object(id, o)));
+        edits.extend(p.markers.into_iter().map(|(id, m)| Edit::Marker(id, m)));
         for e in &mut edits {
             self.swap(e);
         }
@@ -313,6 +371,10 @@ impl Document {
             Edit::Object(id, other) => {
                 *other = swap_entry(&mut self.world.objects, *id, other.take());
                 self.changes.objects.insert(*id);
+            }
+            Edit::Marker(id, other) => {
+                *other = swap_entry(&mut self.world.markers, *id, other.take());
+                self.changes.markers.insert(*id);
             }
         }
     }
@@ -387,10 +449,12 @@ mod tests {
         d.begin("c");
         let s = d.add_surface(Surface::new(SurfaceKind::Water, Vec3::ZERO, Vec2::splat(5.0)));
         let o = d.add_object(GrayObject::new(ObjectKind::Cube, Vec3::ZERO));
+        let m = d.add(Element::Marker(Marker::new(crate::MarkerKind::Goal, Vec3::ZERO)));
         assert!(d.commit());
         states.push(d.world().clone());
         d.begin("d");
         d.set_surface(s, None);
+        d.remove(m);
         d.set_object(o, Some(GrayObject::new(ObjectKind::Arch, Vec3::ONE)));
         stroke(&mut d, BrushKind::Lower, Vec2::ZERO);
         assert!(d.commit());

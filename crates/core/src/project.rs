@@ -4,10 +4,13 @@
 //! Fehlermeldung, nie einen Absturz.
 
 use crate::document::World;
-use crate::object::{GrayObject, MAX_SIZE, MIN_SIZE};
+use crate::element::ElementId;
+use crate::marker::Marker;
+use crate::object::GrayObject;
 use crate::surface::Surface;
 use crate::terrain::{MAX_HEIGHT, MIN_HEIGHT, Terrain, WORLD_SIZES};
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -19,7 +22,8 @@ const MAGIC: &[u8; 8] = b"BLOCKORA";
 /// Kennung und Endung der ersten Fassung; solche Dateien bleiben lesbar.
 pub const OLD_EXTENSION: &str = "grauwelt";
 const OLD_MAGIC: &[u8; 8] = b"GRAUWELT";
-const VERSION: u32 = 1;
+/// 2: Marker und Gruppen. Ältere Dateien bleiben lesbar.
+const VERSION: u32 = 2;
 /// Mehr braucht auch die größte Welt nicht; schützt vor präparierten Dateien.
 const MAX_UNPACKED: u64 = 256 * 1024 * 1024;
 
@@ -44,6 +48,7 @@ struct FileRef<'a> {
     holes: &'a [u8],
     surfaces: &'a BTreeMap<u32, Surface>,
     objects: &'a BTreeMap<u32, GrayObject>,
+    markers: &'a BTreeMap<u32, Marker>,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +60,34 @@ struct FileOwned {
     holes: Vec<u8>,
     surfaces: BTreeMap<u32, Surface>,
     objects: BTreeMap<u32, GrayObject>,
+    #[serde(default)]
+    markers: BTreeMap<u32, Marker>,
+}
+
+/// Kennung, Version, dann komprimiertes MessagePack.
+pub(crate) fn pack(magic: &[u8; 8], version: u32, data: &impl Serialize) -> Result<Vec<u8>, ProjectError> {
+    let packed = rmp_serde::to_vec_named(data).map_err(|e| ProjectError::Damaged(e.to_string()))?;
+    let mut out = magic.to_vec();
+    out.extend(version.to_le_bytes());
+    let mut z = DeflateEncoder::new(out, Compression::fast());
+    z.write_all(&packed)?;
+    Ok(z.finish()?)
+}
+
+pub(crate) fn unpack<T: DeserializeOwned>(magics: &[&[u8; 8]], newest: u32, bytes: &[u8]) -> Result<T, ProjectError> {
+    let rest = magics.iter().find_map(|m| bytes.strip_prefix(*m)).ok_or(ProjectError::NotAProject)?;
+    let (version, body) =
+        rest.split_first_chunk::<4>().ok_or_else(|| ProjectError::Damaged("truncated header".into()))?;
+    let version = u32::from_le_bytes(*version);
+    if version > newest {
+        return Err(ProjectError::TooNew(version));
+    }
+    let mut packed = Vec::new();
+    DeflateDecoder::new(body)
+        .take(MAX_UNPACKED)
+        .read_to_end(&mut packed)
+        .map_err(|e| ProjectError::Damaged(e.to_string()))?;
+    rmp_serde::from_slice(&packed).map_err(|e| ProjectError::Damaged(e.to_string()))
 }
 
 pub fn encode(world: &World) -> Result<Vec<u8>, ProjectError> {
@@ -65,30 +98,13 @@ pub fn encode(world: &World) -> Result<Vec<u8>, ProjectError> {
         holes: &t.holes,
         surfaces: &world.surfaces,
         objects: &world.objects,
+        markers: &world.markers,
     };
-    let packed = rmp_serde::to_vec_named(&data).map_err(|e| ProjectError::Damaged(e.to_string()))?;
-    let mut out = MAGIC.to_vec();
-    out.extend(VERSION.to_le_bytes());
-    let mut z = DeflateEncoder::new(out, Compression::fast());
-    z.write_all(&packed)?;
-    Ok(z.finish()?)
+    pack(MAGIC, VERSION, &data)
 }
 
 pub fn decode(bytes: &[u8]) -> Result<World, ProjectError> {
-    let rest = bytes.strip_prefix(MAGIC).or_else(|| bytes.strip_prefix(OLD_MAGIC)).ok_or(ProjectError::NotAProject)?;
-    let (version, body) =
-        rest.split_first_chunk::<4>().ok_or_else(|| ProjectError::Damaged("truncated header".into()))?;
-    let version = u32::from_le_bytes(*version);
-    if version > VERSION {
-        return Err(ProjectError::TooNew(version));
-    }
-    let mut packed = Vec::new();
-    DeflateDecoder::new(body)
-        .take(MAX_UNPACKED)
-        .read_to_end(&mut packed)
-        .map_err(|e| ProjectError::Damaged(e.to_string()))?;
-    let f: FileOwned = rmp_serde::from_slice(&packed).map_err(|e| ProjectError::Damaged(e.to_string()))?;
-    validate(f)
+    validate(unpack(&[MAGIC, OLD_MAGIC], VERSION, bytes)?)
 }
 
 fn validate(f: FileOwned) -> Result<World, ProjectError> {
@@ -102,31 +118,17 @@ fn validate(f: FileOwned) -> Result<World, ProjectError> {
         return Err(bad("terrain height"));
     }
     let terrain = Terrain::from_parts(cells, heights, f.holes).ok_or_else(|| bad("terrain data size"))?;
-    const FAR: f32 = 100_000.0;
-    for s in f.surfaces.values() {
-        let ok = s.position.is_finite()
-            && s.position.abs().max_element() < FAR
-            && s.size.is_finite()
-            && s.size.min_element() > 0.0
-            && s.size.max_element() < FAR
-            && s.yaw.is_finite();
-        if !ok {
-            return Err(bad("surface"));
+    let world = World { terrain, surfaces: f.surfaces, objects: f.objects, markers: f.markers };
+    for (id, _) in world.elements() {
+        if !world.element(id).is_some_and(|e| e.is_valid()) {
+            return Err(bad(match id {
+                ElementId::Object(_) => "object",
+                ElementId::Surface(_) => "surface",
+                ElementId::Marker(_) => "marker",
+            }));
         }
     }
-    for o in f.objects.values() {
-        let ok = o.position.is_finite()
-            && o.position.abs().max_element() < FAR
-            && o.rotation.is_finite()
-            && (o.rotation.length() - 1.0).abs() < 0.01
-            && o.size.is_finite()
-            && o.size.min_element() >= MIN_SIZE * 0.99
-            && o.size.max_element() <= MAX_SIZE * 1.01;
-        if !ok {
-            return Err(bad("object"));
-        }
-    }
-    Ok(World { terrain, surfaces: f.surfaces, objects: f.objects })
+    Ok(world)
 }
 
 pub fn load(path: &Path) -> Result<World, ProjectError> {
@@ -165,7 +167,7 @@ mod tests {
     use super::*;
     use crate::object::ObjectKind;
     use crate::surface::SurfaceKind;
-    use crate::{GeneratorParams, generator};
+    use crate::{GeneratorParams, MarkerKind, generator};
     use glam::{Quat, Vec2, Vec3};
 
     fn sample() -> World {
@@ -177,7 +179,9 @@ mod tests {
         w.surfaces.insert(4, s);
         let mut o = GrayObject::new(ObjectKind::Stairs, Vec3::ONE);
         o.rotation = Quat::from_rotation_y(1.0);
+        o.group = 12;
         w.objects.insert(9, o);
+        w.markers.insert(10, Marker::new(MarkerKind::Trigger, Vec3::X));
         w
     }
 
@@ -199,6 +203,15 @@ mod tests {
         let mut old = encode(&w).expect("kodieren");
         old[..8].copy_from_slice(OLD_MAGIC);
         assert_eq!(decode(&old).expect("laden"), w);
+    }
+
+    /// Datei der Fassung 0.1.0, damals geschrieben: ohne Marker und Gruppen.
+    #[test]
+    fn version_1_files_still_open() {
+        let w = load(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/v0.1.0.blockora"))).expect("laden");
+        assert_eq!((w.terrain.cells(), w.objects.len(), w.surfaces.len(), w.markers.len()), (256, 2, 2, 0));
+        assert!(w.elements().all(|(_, group)| group == 0));
+        assert_eq!(decode(&encode(&w).expect("kodieren")).expect("laden"), w);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Testmodus: Kollisionswelt und Figur mit Rapier. Ohne Bevy, daher testbar.
 
-use blockora_core::{Surface, SurfaceKind, World};
+use blockora_core::{Marker, MarkerKind, Surface, SurfaceKind, World};
 use glam::{Vec2, Vec3};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::parry::utils::Array2;
@@ -15,6 +15,15 @@ const RUN: f32 = 9.0;
 const JUMP: f32 = 5.2;
 const GRAVITY: f32 = 14.0;
 pub const DT: f32 = 1.0 / 120.0;
+
+/// Steilster begehbarer Hang in Grad.
+pub const MAX_SLOPE: f32 = 50.0;
+
+/// Weite eines Sprungs auf ein um `rise` Meter höheres Ziel. `None`, wenn es zu hoch liegt.
+pub fn jump_range(rise: f32, run: bool) -> Option<f32> {
+    let d = JUMP * JUMP - 2.0 * GRAVITY * rise;
+    (d >= 0.0).then(|| (JUMP + d.sqrt()) / GRAVITY * if run { RUN } else { WALK })
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
@@ -39,6 +48,9 @@ pub struct Physics {
     pub grounded: bool,
     /// Fläche, in der die Figur gerade steht: Typ und Tag.
     pub inside: Option<(SurfaceKind, String)>,
+    markers: Vec<Marker>,
+    /// Auslöser oder Ziel, das die Figur gerade berührt: Art und Tag.
+    pub zone: Option<(MarkerKind, String)>,
 }
 
 impl Physics {
@@ -91,8 +103,8 @@ impl Physics {
                     min_width: CharacterLength::Absolute(0.1),
                     include_dynamic_bodies: false,
                 }),
-                max_slope_climb_angle: 50f32.to_radians(),
-                min_slope_slide_angle: 50f32.to_radians(),
+                max_slope_climb_angle: MAX_SLOPE.to_radians(),
+                min_slope_slide_angle: MAX_SLOPE.to_radians(),
                 snap_to_ground: Some(CharacterLength::Absolute(0.3)),
                 ..Default::default()
             },
@@ -103,6 +115,8 @@ impl Physics {
             velocity_y: 0.0,
             grounded: false,
             inside: None,
+            markers: world.markers.values().cloned().collect(),
+            zone: None,
         };
         // Ein Schritt ohne bewegte Körper füllt den Suchbaum der Kollisionswelt.
         PhysicsPipeline::new().step(
@@ -133,6 +147,9 @@ impl Physics {
         });
         let depth = liquid.map_or(0.0, |s| s.position.y - self.feet.y);
         self.inside = liquid.map(|s| (s.kind, s.tag.clone()));
+
+        let body = self.feet + Vec3::Y * HEIGHT * 0.5;
+        self.zone = self.markers.iter().find(|m| m.contains(body)).map(|m| (m.kind, m.tag.clone()));
 
         let mut speed = if input.run { RUN } else { WALK };
         if depth > 0.4 {
@@ -281,6 +298,44 @@ mod tests {
         assert!((0.8..1.2).contains(&max), "{max}");
         run(&mut p, go(-1.0, 0.0), 4.0);
         assert_eq!(p.inside, Some((SurfaceKind::Lava, "lava".to_owned())));
+    }
+
+    #[test]
+    fn measured_jump_range_matches_the_real_jump() {
+        for (rise, run_fast) in [(0.0, false), (0.0, true), (-3.0, true)] {
+            let mut w = World::new(256, 0.0);
+            // Absprung auf einem 10 m hohen Block, Landung auf einem zweiten.
+            for (x, top) in [(-20.0, 10.0), (30.0, 10.0 + rise)] {
+                let mut o = GrayObject::new(ObjectKind::Cube, Vec3::new(x, 0.0, 0.0));
+                o.size = Vec3::new(if x < 0.0 { 40.0 } else { 59.9 }, top, 10.0);
+                w.objects.insert(x as i32 as u32, o);
+            }
+            let mut p = Physics::build(&w, Vec3::new(-1.0, 10.1, 0.0));
+            run(&mut p, Input::default(), 0.5);
+            let mut input = Input { run: run_fast, jump: true, ..go(1.0, 0.0) };
+            let from = p.feet.x;
+            p.step(input);
+            input.jump = false;
+            while !p.grounded {
+                p.step(input);
+            }
+            let want = jump_range(rise, run_fast).expect("erreichbar");
+            assert!((p.feet.x - from - want).abs() < 0.25, "{rise}: {} statt {want}", p.feet.x - from);
+        }
+        assert!(jump_range(0.9, true).is_some() && jump_range(1.1, true).is_none());
+    }
+
+    #[test]
+    fn reports_triggers() {
+        let mut w = World::new(256, 0.0);
+        let mut m = Marker::new(MarkerKind::Trigger, Vec3::ZERO);
+        m.tag = "tor".into();
+        w.markers.insert(1, m);
+        let mut p = Physics::build(&w, Vec3::new(5.0, 0.1, 0.0));
+        p.step(Input::default());
+        assert!(p.zone.is_none());
+        run(&mut p, go(-1.0, 0.0), 1.1);
+        assert_eq!(p.zone, Some((MarkerKind::Trigger, "tor".to_owned())));
     }
 
     #[test]

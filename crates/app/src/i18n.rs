@@ -2,7 +2,7 @@
 //! Code, eine fehlende Übersetzung fällt dadurch sofort auf.
 
 use blockora_core::project::ProjectError;
-use blockora_core::{BrushKind, LandformKind, ObjectKind, SurfaceKind};
+use blockora_core::{BrushKind, LandformKind, MarkerKind, ObjectKind, SurfaceKind};
 use blockora_export::ExportError;
 use serde::{Deserialize, Serialize};
 
@@ -121,5 +121,14 @@ pub fn object(k: ObjectKind) -> &'static str {
         ObjectKind::Wall => "Wand|Wall",
         ObjectKind::Arch => "Bogen|Arch",
         ObjectKind::Bridge => "Brücke|Bridge",
+    }
+}
+
+pub fn marker(k: MarkerKind) -> &'static str {
+    match k {
+        MarkerKind::Start => "Startpunkt|Start",
+        MarkerKind::Enemy => "Gegner|Enemy",
+        MarkerKind::Goal => "Ziel|Goal",
+        MarkerKind::Trigger => "Auslöser|Trigger",
     }
 }

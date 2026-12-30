@@ -14,7 +14,7 @@ use bevy::render::render_resource::AsBindGroup;
 use bevy::shader::ShaderRef;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use blockora_core::terrain::LOD_STEPS;
-use blockora_core::{GrayObject, SurfaceKind, Terrain, TriMesh};
+use blockora_core::{GrayObject, Marker, MarkerKind, SurfaceKind, Terrain, TriMesh};
 use std::collections::HashMap;
 
 /// Rasterweiten der Detailstufen und die Entfernung, ab der sie gelten.
@@ -45,7 +45,10 @@ impl Plugin for ViewPlugin {
         app.add_plugins(MaterialPlugin::<GridMaterial>::default())
             .init_resource::<Scene>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (sync_document, build_chunks, choose_lod, apply_settings).chain());
+            .add_systems(
+                Update,
+                (sync_document, build_chunks, choose_lod, apply_settings, hide_markers_while_playing).chain(),
+            );
     }
 }
 
@@ -67,11 +70,18 @@ struct Shape {
     mesh: TriMesh,
 }
 
+struct Sign {
+    entity: Entity,
+    marker: Marker,
+    mesh: TriMesh,
+}
+
 #[derive(Resource, Default)]
 pub struct Scene {
     chunks: HashMap<(usize, usize), Chunk>,
     objects: HashMap<u32, Shape>,
     surfaces: HashMap<u32, Entity>,
+    markers: HashMap<u32, Sign>,
     terrain_material: Handle<GridMaterial>,
     object_material: Handle<GridMaterial>,
 }
@@ -80,6 +90,10 @@ impl Scene {
     /// Lokales Mesh eines Objekts, z. B. zum Anklicken.
     pub fn object_mesh(&self, id: u32) -> Option<&TriMesh> {
         self.objects.get(&id).map(|s| &s.mesh)
+    }
+
+    pub fn marker_mesh(&self, id: u32) -> Option<&TriMesh> {
+        self.markers.get(&id).map(|s| &s.mesh)
     }
 }
 
@@ -154,6 +168,9 @@ pub fn sync_document(
         for (_, s) in scene.objects.drain() {
             commands.entity(s.entity).despawn();
         }
+        for (_, s) in scene.markers.drain() {
+            commands.entity(s.entity).despawn();
+        }
         for (_, e) in scene.surfaces.drain() {
             commands.entity(e).despawn();
         }
@@ -216,6 +233,50 @@ pub fn sync_document(
                 scene.objects.insert(id, Shape { entity, object: *o, mesh });
             }
         }
+    }
+    for id in changes.markers {
+        let Some(m) = world.markers.get(&id) else {
+            if let Some(s) = scene.markers.remove(&id) {
+                commands.entity(s.entity).despawn();
+            }
+            continue;
+        };
+        let transform = Transform::from_translation(m.position).with_rotation(m.rotation());
+        if let Some(s) = scene.markers.get_mut(&id).filter(|s| s.marker.kind == m.kind && s.marker.size == m.size) {
+            commands.entity(s.entity).insert(transform);
+            s.marker = m.clone();
+            continue;
+        }
+        if let Some(s) = scene.markers.remove(&id) {
+            commands.entity(s.entity).despawn();
+        }
+        let mesh = m.mesh();
+        let [r, g, b] = m.kind.color();
+        let zone = m.kind.is_zone();
+        let color = Color::srgba_u8(r, g, b, if zone { 70 } else { 255 });
+        let mut e = commands.spawn((
+            Mesh3d(meshes.add(to_bevy(mesh.clone()))),
+            aabb(&mesh),
+            NoAutoAabb,
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: color,
+                emissive: color.to_linear() * 0.25,
+                alpha_mode: if zone { AlphaMode::Blend } else { AlphaMode::Opaque },
+                perceptual_roughness: 0.9,
+                reflectance: 0.1,
+                // Der Zonenboden liegt genau auf dem Terrain und würde sonst flimmern.
+                depth_bias: if zone { 8.0 } else { 0.0 },
+                double_sided: zone,
+                cull_mode: if zone { None } else { Some(bevy::render::render_resource::Face::Back) },
+                ..default()
+            })),
+            transform,
+        ));
+        if zone {
+            e.insert(bevy::light::NotShadowCaster);
+        }
+        let entity = e.id();
+        scene.markers.insert(id, Sign { entity, marker: m.clone(), mesh });
     }
     for id in changes.surfaces {
         if let Some(e) = scene.surfaces.remove(&id) {
@@ -330,5 +391,22 @@ fn apply_settings(
     sun.shadow_maps_enabled = set.shadows;
     for (h, gray) in [(&scene.terrain_material, 0.60), (&scene.object_material, 0.76)] {
         let _ = materials.insert(h.id(), grid_material(gray, set.ground_grid));
+    }
+}
+
+/// Startpunkt und Auslöser sind im Spiel unsichtbar und würden im Test nur die Sicht verstellen.
+fn hide_markers_while_playing(
+    mut commands: Commands,
+    scene: Res<Scene>,
+    play: Res<crate::playtest::Play>,
+    mut last: Local<bool>,
+) {
+    let playing = play.session.is_some();
+    if *last == playing {
+        return;
+    }
+    *last = playing;
+    for s in scene.markers.values().filter(|s| matches!(s.marker.kind, MarkerKind::Start | MarkerKind::Trigger)) {
+        commands.entity(s.entity).insert(if playing { Visibility::Hidden } else { Visibility::Inherited });
     }
 }

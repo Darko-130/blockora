@@ -11,6 +11,9 @@ func ray(space: PhysicsDirectSpaceState3D, a: Vector3, b: Vector3) -> Dictionary
 
 func _initialize() -> void:
 	var scene: Node3D = load("res://insel.glb").instantiate()
+	var zones := []
+	scene.set_script(load("res://blockora_zones.gd"))
+	scene.zone_entered.connect(func(tag: String, body: Node3D) -> void: zones.append([tag, body]))
 	root.add_child(scene)
 	await physics_frame
 	await physics_frame
@@ -37,6 +40,10 @@ func _initialize() -> void:
 		check(n != null and n.find_children("*", "CollisionObject3D", true, false).is_empty(), k + " ohne Kollision")
 	var lava := scene.find_child("Lava_01", true, false)
 	check(lava.has_meta("extras") and lava.get_meta("extras")["tag"] == "lava", "Lava trägt Tag: %s" % str(lava.get_meta_list()))
+	var enemy: Node3D = scene.find_child("Enemy_01", true, false)
+	check(enemy.get_parent() == scene.find_child("Group_01", true, false) and scene.find_child("Cube_01", true, false).get_parent() == enemy.get_parent(), "Gruppe enthält Würfel und Gegner")
+	check(enemy.global_position.distance_to(Vector3(-60, 200, 5)) < 0.001 and (-enemy.global_basis.z).distance_to(Vector3.LEFT) < 0.001, "Gegner steht richtig und schaut nach -X")
+	check(enemy.get_meta("extras")["tag"] == "enemy" and scene.find_child("Start_01", true, false).get_class() == "Node3D", "Marker sind Knoten mit Tag")
 	# Echte 1,80-m-Figur fallen lassen.
 	var body := CharacterBody3D.new()
 	var shape := CollisionShape3D.new()
@@ -50,5 +57,6 @@ func _initialize() -> void:
 		body.move_and_slide()
 		if body.is_on_floor(): break
 	check(body.is_on_floor(), "Figur landet auf dem Boden bei y = %.2f" % body.global_position.y)
+	check(zones.size() == 1 and zones[0] == ["dorfplatz", body], "Auslöser meldet die Figur: %s" % str(zones))
 	print("ERGEBNIS: %d Fehler" % fails)
 	quit(1 if fails else 0)

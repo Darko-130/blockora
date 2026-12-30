@@ -16,7 +16,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     valley.apply(t, Vec2::new(-90.0, 0.0));
     let hole = Brush { kind: BrushKind::CutHole, radius: 6.0, strength: 1.0, softness: 0.0, target: 0.0, seed: 0 };
     hole.stroke(t, Vec2::new(0.0, 100.0), Vec2::new(0.0, 100.0), 0.0);
-    let ground = |x: f32, z: f32| w.terrain.sample(x, z);
+    let land = w.terrain.clone();
+    let ground = |x: f32, z: f32| land.sample(x, z);
     let at = |x: f32, z: f32, up: f32| Vec3::new(x, ground(x, z) + up, z);
     let mut sea = Surface::new(SurfaceKind::Water, Vec3::ZERO, Vec2::splat(1024.0));
     sea.shape = SurfaceShape::Rect;
@@ -30,7 +31,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Hoch über dem Boden, damit Prüfstrahlen nur das Objekt treffen.
         let mut o = GrayObject::new(k, Vec3::new(i as f32 * 25.0 - 75.0, 200.0, 0.0));
         o.rotation = Quat::from_rotation_y(0.0);
+        // Würfel und Rampe bilden mit einem Gegner eine Gruppe.
+        o.group = if i < 2 { 50 } else { 0 };
         w.objects.insert(i as u32 + 10, o);
+    }
+    let mut enemy = Marker::new(MarkerKind::Enemy, Vec3::new(-60.0, 200.0, 5.0));
+    (enemy.group, enemy.yaw) = (50, 90.0);
+    let mut trigger = Marker::new(MarkerKind::Trigger, Vec3::new(0.0, w.terrain.sample(0.0, 0.0), 0.0));
+    trigger.tag = "dorfplatz".into();
+    let start = Marker::new(MarkerKind::Start, Vec3::new(20.0, w.terrain.sample(20.0, 5.0), 5.0));
+    for (i, m) in [enemy, trigger, start].into_iter().enumerate() {
+        w.markers.insert(i as u32 + 30, m);
     }
     for engine in Engine::ALL {
         let opt = ExportOptions {

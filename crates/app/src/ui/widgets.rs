@@ -156,6 +156,10 @@ pub fn vec3(ui: &mut Ui, label: &str, v: &mut [f32; 3], speed: f32, range: Range
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 10.0) / 3.0;
             for (value, color) in v.iter_mut().zip([theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z]) {
+                // Rundungsreste erscheinen sonst als „-0.00“.
+                if value.abs() < 0.005 {
+                    *value = 0.0;
+                }
                 let d = DragValue::new(value).speed(speed).range(range.clone()).max_decimals(2).suffix(suffix);
                 let r = ui.add_sized(Vec2::new(w, 26.0), d);
                 let strip = r.rect.with_max_x(r.rect.left() + 3.0);

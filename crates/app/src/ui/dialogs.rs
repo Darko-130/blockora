@@ -2,7 +2,7 @@
 
 use super::file_dialog::{FileDialog, Outcome, Purpose};
 use super::{Cx, theme, widgets};
-use crate::editor::{Action, Dialog, ExportForm, autosave_title};
+use crate::editor::{Action, Dialog, ExportForm, autosave_title, prefab_path};
 use bevy_egui::egui::{self, Align, Color32, Grid, Id, Layout, Modal, RichText, Ui};
 use blockora_core::terrain::WORLD_SIZES;
 use blockora_export::{Engine, ExportOptions};
@@ -130,6 +130,46 @@ pub fn show(ctx: &egui::Context, cx: &mut Cx) {
                         .clicked();
                 });
             }
+            Dialog::SavePrefab { name } => {
+                ui.set_width(380.0);
+                ui.heading(lang.t("Als Baustein speichern|Save as prefab"));
+                ui.label(lang.t("Name|Name"));
+                let field = ui.add(widgets::field(name).desired_width(f32::INFINITY).char_limit(40));
+                if !field.has_focus() && !field.lost_focus() {
+                    field.request_focus();
+                }
+                let safe = blockora_export::safe_name(name);
+                let note = if !safe.is_empty() && prefab_path(&safe).exists() {
+                    "Ein Baustein mit diesem Namen wird ersetzt|A prefab with this name will be replaced"
+                } else {
+                    "Bausteine stehen in allen Projekten zur Verfügung|Prefabs are available in all projects"
+                };
+                ui.label(RichText::new(lang.t(note)).small().color(theme::WEAK));
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                buttons(ui, |ui| {
+                    let ready = !safe.is_empty();
+                    if widgets::primary(ui, lang.t("Speichern|Save"), ready).clicked() || (enter && ready) {
+                        cx.ed.save_prefab(name, cx.set);
+                        keep = false;
+                    }
+                    keep &= !ui.button(lang.t("Abbrechen|Cancel")).clicked();
+                });
+            }
+            Dialog::DeletePrefab { name } => {
+                ui.set_width(380.0);
+                ui.heading(lang.t("Baustein löschen?|Delete prefab?"));
+                ui.label(RichText::new(name.replace('_', " ")).font(theme::medium(13.0)));
+                ui.label(lang.t(
+                    "Das lässt sich nicht rückgängig machen. Bereits gesetzte Kopien bleiben erhalten.|This cannot be undone. Copies already placed are kept.",
+                ));
+                buttons(ui, |ui| {
+                    if ui.button(RichText::new(lang.t("Löschen|Delete")).color(theme::DANGER)).clicked() {
+                        cx.ed.delete_prefab(name, cx.set);
+                        keep = false;
+                    }
+                    keep &= !ui.button(lang.t("Abbrechen|Cancel")).clicked();
+                });
+            }
             Dialog::Help => {
                 help(ui, cx);
                 buttons(ui, |ui| keep &= !ui.button(lang.t("Schließen|Close")).clicked());
@@ -244,13 +284,18 @@ fn help(ui: &mut Ui, cx: &Cx) {
         ("F|F", "Auswahl oder Cursor in den Blick|Focus selection or cursor"),
         ("Strg + Mausrad|Ctrl + wheel", "Pinselgröße|Brush size"),
         ("Umschalt + Mausrad|Shift + wheel", "Pinselstärke|Brush strength"),
-        ("1 – 8|1 – 8", "Terrain-Werkzeuge|Terrain tools"),
+        ("1 – 9|1 – 9", "Terrain-Werkzeuge|Terrain tools"),
         ("Umschalt + 1 – 8|Shift + 1 – 8", "Landschaftsformen|Landforms"),
         ("Alt + 1 – 4|Alt + 1 – 4", "Flächen|Surfaces"),
+        ("Alt + 5 – 8|Alt + 5 – 8", "Spielmarker|Gameplay markers"),
         ("Strg + 1 – 7|Ctrl + 1 – 7", "Objekte|Objects"),
     ];
     let right: &[(&'static str, &'static str)] = &[
-        ("Q, G|Q, G", "Auswahl, Zufallswelt|Select, random world"),
+        ("Q, M, G|Q, M, G", "Auswahl, Messen, Zufallswelt|Select, measure, random world"),
+        ("Umschalt + Klick|Shift + click", "Auswahl ergänzen|Add to selection"),
+        ("Doppelklick|Double-click", "Teil einer Gruppe wählen|Select part of a group"),
+        ("Strg + A|Ctrl + A", "Alles auswählen|Select all"),
+        ("Strg + G|Ctrl + G", "Gruppieren (Umschalt: auflösen)|Group (Shift: ungroup)"),
         ("W, E, R|W, E, R", "Verschieben, Drehen, Skalieren|Move, rotate, scale"),
         ("X|X", "Raster an/aus (Strg: kurz umkehren)|Snapping on/off (Ctrl inverts)"),
         ("Strg + Z|Ctrl + Z", "Rückgängig|Undo"),
@@ -260,7 +305,7 @@ fn help(ui: &mut Ui, cx: &Cx) {
         ("Ende|End", "Auf Boden setzen|Drop to ground"),
         ("Strg + N, O, S|Ctrl + N, O, S", "Neu, Öffnen, Speichern|New, open, save"),
         ("Strg + E|Ctrl + E", "Exportieren|Export"),
-        ("F5|F5", "Testmodus|Test mode"),
+        ("F5|F5", "Testmodus (Umschalt: an der Kamera)|Test mode (Shift: at the camera)"),
     ];
     ui.columns(2, |c| {
         for (i, rows) in [left, right].into_iter().enumerate() {

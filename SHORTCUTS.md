@@ -12,6 +12,7 @@ Key names on German keyboards / Tastennamen auf deutschen Tastaturen:
 [Landforms / Landschaftsformen](#landforms--landschaftsformen) ·
 [Surfaces / Flächen](#surfaces--flächen) ·
 [Objects / Objekte](#objects--objekte) ·
+[Gameplay markers / Spielmarker](#gameplay-markers--spielmarker) ·
 [Test mode / Testmodus](#test-mode--testmodus)
 
 ## File / Datei
@@ -33,6 +34,14 @@ Key names on German keyboards / Tastennamen auf deutschen Tastaturen:
 | `Ctrl` + `Z` | Undo | Rückgängig |
 | `Ctrl` + `Y` or `Ctrl` + `Shift` + `Z` | Redo | Wiederholen |
 | `Q` | Select tool | Auswahl |
+| `M` | Measure: drag from one point to another | Messen: von einem Punkt zum anderen ziehen |
+| Click | Select an element or its whole group | Element oder seine ganze Gruppe auswählen |
+| Drag on empty space | Selection frame | Auswahlrahmen |
+| `Shift` + click or drag | Add to or remove from the selection | Auswahl ergänzen oder verkleinern |
+| Double-click | Select a single part of a group | Einzelnes Teil einer Gruppe auswählen |
+| `Ctrl` + `A` | Select everything except world-sized surfaces | Alles auswählen, außer weltgroßen Flächen |
+| `Ctrl` + `G` | Group | Gruppieren |
+| `Ctrl` + `Shift` + `G` | Ungroup | Gruppe auflösen |
 | `W` | Move | Verschieben |
 | `E` | Rotate | Drehen |
 | `R` | Scale | Skalieren |
@@ -70,8 +79,11 @@ Key names on German keyboards / Tastennamen auf deutschen Tastaturen:
 | `6` | Noise | Rauschen |
 | `7` | Cut hole | Loch |
 | `8` | Fill hole | Loch füllen |
+| `9` | Road: click points | Weg: Punkte anklicken |
+| `Enter` or double-click | Build the road | Weg anlegen |
+| `Backspace` or `Ctrl` + `Z` while drawing a road | Remove the last point | Letzten Wegpunkt zurücknehmen |
 | `G` | Random world | Zufallswelt |
-| `Ctrl` + mouse wheel | Brush size, ramp width or landform size | Größe von Pinsel, Rampe oder Landschaftsform |
+| `Ctrl` + mouse wheel | Brush size, ramp or road width, landform size | Größe von Pinsel, Rampe, Weg oder Landschaftsform |
 | `Shift` + mouse wheel | Brush strength | Pinselstärke |
 | Hold `Ctrl` while painting | Swap raise/lower and cut/fill hole | Anheben/Absenken und Loch/Füllen tauschen |
 | Hold `Shift` while painting | Smooth, except with the hole tools | Glätten, außer bei den Loch-Werkzeugen |
@@ -116,11 +128,23 @@ Klicken setzt die Form. Bei Tal, Schlucht und Flussbett bestimmt Ziehen die Rich
 | `R` before placing | Turn the object | Objekt vor dem Setzen drehen |
 | Hold `Shift` while placing | Place several in a row | Mehrere nacheinander setzen |
 
+## Gameplay markers / Spielmarker
+
+| Keys | English | Deutsch |
+|---|---|---|
+| `Alt` + `5` | Start point | Startpunkt |
+| `Alt` + `6` | Enemy | Gegner |
+| `Alt` + `7` | Goal | Ziel |
+| `Alt` + `8` | Trigger zone | Auslöser |
+| `R` before placing | Turn the marker or prefab | Marker oder Baustein vor dem Setzen drehen |
+| Hold `Shift` while placing | Place several in a row | Mehrere nacheinander setzen |
+
 ## Test mode / Testmodus
 
 | Keys | English | Deutsch |
 |---|---|---|
-| `F5` | Start or stop | Starten oder beenden |
+| `F5` | Start at the start point, or stop | Am Startpunkt starten oder beenden |
+| `Shift` + `F5` | Start where the camera looks | Dort starten, wo die Kamera hinschaut |
 | `W` `A` `S` `D` or arrow keys | Walk | Gehen |
 | Mouse | Look around | Umsehen |
 | `Shift` | Run | Rennen |

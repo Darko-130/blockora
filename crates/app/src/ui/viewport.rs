@@ -1,14 +1,16 @@
 //! Maus und Tastatur in der 3D-Ansicht: Kamera, Werkzeuge, Vorschau.
 
-use super::{Cx, theme};
-use crate::editor::{Drag, GizmoMode, Selection, Tool};
+use super::{Cx, theme, tools};
+use crate::editor::{Drag, GizmoMode, Tool};
 use crate::gizmo::{self, Snap, Target};
 use crate::i18n;
+use crate::physics;
 use bevy::prelude::{ButtonInput, Color, Gizmos, KeyCode, Res, ResMut, Resource};
 use bevy_egui::egui::{self, Color32, CursorIcon, Event, MouseWheelUnit, PointerButton, Pos2, Sense, Ui};
 use blockora_core::brush::{Brush, ramp, ramp_rect};
-use blockora_core::{BrushKind, Landform, Surface, Terrain};
+use blockora_core::{BrushKind, Element, ElementId, Landform, MarkerKind, Surface, Terrain, road};
 use glam::{Vec2, Vec3};
+use std::collections::BTreeSet;
 
 /// Freies Umsehen mit gehaltener rechter Maustaste ist aktiv.
 #[derive(Resource, Default)]
@@ -102,16 +104,56 @@ fn stroke(cx: &mut Cx, b: Brush, from: Vec2, to: Vec2, dt: f32) {
     }
 }
 
-/// Nächstes Objekt oder nächste Fläche unter der Maus, wenn kein Terrain davor liegt.
-fn pick(cx: &Cx, o: Vec3, d: Vec3) -> Option<Selection> {
+/// Aus der Ferne wären Marker nur wenige Pixel groß. Dann steht an ihrer Stelle ein Symbol
+/// in fester Größe.
+fn badges(cx: &Cx) -> impl Iterator<Item = (ElementId, MarkerKind, Pos2)> {
+    cx.ed.doc.world().markers.iter().filter_map(|(id, m)| {
+        let middle = m.position + Vec3::Y * m.size.y * 0.5;
+        let small = m.size.y / cx.cam.world_per_point(middle) < 26.0;
+        let at = cx.cam.project(middle).filter(|p| small && cx.cam.rect.contains(*p))?;
+        Some((ElementId::Marker(*id), m.kind, at))
+    })
+}
+
+const BADGE: f32 = 10.0;
+
+fn draw_badges(ui: &Ui, cx: &Cx) {
+    let p = ui.painter();
+    for (id, kind, at) in badges(cx) {
+        let [r, g, b] = kind.color();
+        let on = cx.ed.selection.contains(&id);
+        let ring = if on { Color32::WHITE } else { Color32::from_black_alpha(150) };
+        p.circle(at, BADGE, Color32::from_rgb(r, g, b), egui::Stroke::new(if on { 2.0 } else { 1.0 }, ring));
+        let rect = egui::Rect::from_center_size(at, egui::Vec2::splat(BADGE * 1.3));
+        tools::marker_icon(kind).paint(p, rect, Color32::from_rgb(20, 22, 26));
+    }
+}
+
+/// Nächstes Element unter der Maus, wenn kein Terrain davor liegt. Auslöser
+/// umschließen oft andere Dinge und zählen deshalb nur, wenn sonst nichts getroffen ist.
+fn pick(cx: &Cx, m: Pos2, o: Vec3, d: Vec3) -> Option<ElementId> {
+    if let Some((id, ..)) = badges(cx).find(|(.., at)| at.distance(m) <= BADGE + 1.0) {
+        return Some(id);
+    }
     let w = cx.ed.doc.world();
     let ground = w.terrain.raycast(o, d, true).map_or(f32::INFINITY, |h| h.distance);
-    let objects = w.objects.iter().filter_map(|(id, obj)| {
+    let nearest = |hits: &mut dyn Iterator<Item = (f32, ElementId)>| {
+        hits.filter(|(t, _)| *t <= ground + 0.02).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, id)| id)
+    };
+    let mut objects = w.objects.iter().filter_map(|(id, obj)| {
         let t = obj.raycast(cx.scene.object_mesh(*id)?, o, d)?;
-        Some((t, Selection::Object(*id)))
+        Some((t, ElementId::Object(*id)))
     });
-    let surfaces = w.surfaces.iter().filter_map(|(id, s)| Some((s.raycast(o, d)?, Selection::Surface(*id))));
-    objects.chain(surfaces).filter(|(t, _)| *t <= ground + 0.02).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, s)| s)
+    let mut surfaces = w.surfaces.iter().filter_map(|(id, s)| Some((s.raycast(o, d)?, ElementId::Surface(*id))));
+    let marker = |zone: bool| {
+        w.markers.iter().filter(move |(_, m)| m.kind.is_zone() == zone).filter_map(|(id, m)| {
+            let t = m.raycast(cx.scene.marker_mesh(*id)?, o, d)?;
+            Some((t, ElementId::Marker(*id)))
+        })
+    };
+    let solid = nearest(&mut objects.by_ref().chain(marker(false)));
+    // Ein Auslöser im Meer soll greifbar bleiben, deshalb kommt er vor den Flächen.
+    solid.or_else(|| nearest(&mut marker(true))).or_else(|| nearest(&mut surfaces))
 }
 
 /// Standfläche für neue Objekte: Terrain oder die Oberseite anderer Objekte.
@@ -123,29 +165,41 @@ fn placement(cx: &Cx, o: Vec3, d: Vec3) -> Option<Vec3> {
 }
 
 pub fn target_of(cx: &Cx) -> Option<Target> {
-    match (cx.ed.selected_object(), cx.ed.selected_surface()) {
-        (Some((_, o)), _) => Some(Target::object(&o)),
-        (_, Some((_, s))) => Some(Target::surface(s)),
-        _ => None,
-    }
+    Target::of(&cx.ed.selected())
 }
 
-fn write_target(cx: &mut Cx, t: &Target) {
+fn write_target(cx: &mut Cx, g: &gizmo::GizmoDrag, t: &Target) {
     let label = match cx.ed.gizmo {
         GizmoMode::Move => "Verschieben|Move",
         GizmoMode::Rotate => "Drehen|Rotate",
         GizmoMode::Scale => "Skalieren|Scale",
     };
-    if let Some((id, mut o)) = cx.ed.selected_object() {
-        t.write_object(&mut o);
+    let start = std::mem::take(&mut cx.ed.grabbed);
+    if let [(id, e)] = start.as_slice() {
+        let mut e = e.clone();
+        t.write(&mut e);
         cx.ed.doc.begin(label);
-        cx.ed.doc.set_object(id, Some(o));
-    } else if let Some((id, s)) = cx.ed.selected_surface() {
-        let mut s = s.clone();
-        t.write_surface(&mut s);
-        cx.ed.doc.begin(label);
-        cx.ed.doc.set_surface(id, Some(s));
+        cx.ed.doc.replace(*id, e);
+    } else {
+        cx.ed.move_elements(label, &start, &g.start().motion_to(t));
     }
+    cx.ed.grabbed = start;
+}
+
+/// Alles, was vollständig im Rahmen liegt; bei Flächen verhindert das, dass
+/// das Meer ständig mit ausgewählt wird.
+fn framed(cx: &Cx, frame: egui::Rect) -> BTreeSet<ElementId> {
+    let w = cx.ed.doc.world();
+    let inside = |id: &ElementId| {
+        let points = match w.element(*id) {
+            Some(e @ Element::Surface(_)) => e.hull(),
+            Some(Element::Object(o)) => vec![o.center()],
+            Some(Element::Marker(m)) => vec![m.position + Vec3::Y * m.size.y * 0.5],
+            None => return false,
+        };
+        points.iter().all(|p| cx.cam.project(*p).is_some_and(|s| frame.contains(s)))
+    };
+    w.elements().map(|(id, _)| id).filter(inside).collect()
 }
 
 pub fn show(
@@ -221,7 +275,7 @@ pub fn show(
     // Kurze Klicks können komplett in ein Bild fallen; dann ist die Taste schon wieder oben.
     let pressed = pressed && (r.is_pointer_button_down_on() || r.clicked()) && !mods.alt && !looking.0;
     if let Some(m) = mouse.filter(|_| !looking.0 && !orbit) {
-        tool(ui, cx, preview, m, pressed, down, mods, dt);
+        tool(ui, cx, preview, m, pressed, down, r.double_clicked(), mods, dt);
     } else if cx.ed.drag != Drag::None && !down {
         cx.ed.cancel_drag();
     }
@@ -237,6 +291,7 @@ pub fn scale_brush(cx: &mut Cx, f: f32) {
             let lf = cx.ed.form(k);
             lf.radius = (lf.radius * f).clamp(5.0, 1000.0);
         }
+        Tool::Road => cx.ed.road.width = (cx.ed.road.width * f).clamp(1.0, 50.0),
         Tool::Ramp => cx.ed.ramp_width = (cx.ed.ramp_width * f).clamp(1.0, 100.0),
         _ => cx.ed.radius = (cx.ed.radius * f).clamp(1.0, 300.0),
     }
@@ -250,6 +305,7 @@ fn tool(
     m: Pos2,
     pressed: bool,
     down: bool,
+    double: bool,
     mods: egui::Modifiers,
     dt: f32,
 ) {
@@ -384,7 +440,7 @@ fn tool(
                     cx.ed.doc.begin(i18n::surface(kind));
                     let id = cx.ed.doc.add_surface(s);
                     cx.ed.doc.commit();
-                    after_placing(cx, Selection::Surface(id), mods.shift);
+                    after_placing(cx, [ElementId::Surface(id)].into(), mods.shift);
                 }
             }
         }
@@ -398,35 +454,209 @@ fn tool(
                 cx.ed.doc.begin(i18n::object(kind));
                 let id = cx.ed.doc.add_object(obj);
                 cx.ed.doc.commit();
-                after_placing(cx, Selection::Object(id), mods.shift);
+                after_placing(cx, [ElementId::Object(id)].into(), mods.shift);
             }
         }
-        Tool::Select => {
-            if let Drag::Gizmo(g) = cx.ed.drag {
-                if down {
-                    let snap = Snap { grid, angle: (cx.set.snap != mods.ctrl).then_some(cx.set.angle_snap) };
-                    if let Some(t) = g.update(&*cx.cam, m, snap) {
-                        write_target(cx, &t);
-                    }
-                } else {
+        Tool::Marker(kind) => {
+            let Some(p) = placement(cx, o, d).map(snapped) else {
+                return;
+            };
+            let e = Element::Marker(cx.ed.pending_marker(kind, p));
+            preview.lines.extend(outline(&e).into_iter().map(|l| (l, theme::ACCENT)));
+            if pressed {
+                cx.ed.doc.begin(i18n::marker(kind));
+                let id = cx.ed.doc.add(e);
+                cx.ed.doc.commit();
+                after_placing(cx, [id].into(), mods.shift);
+            }
+        }
+        Tool::Prefab => {
+            let Some(p) = placement(cx, o, d).map(snapped) else {
+                return;
+            };
+            if let Some((_, prefab)) = &cx.ed.prefab {
+                for e in prefab.place(p, cx.ed.object_yaw, 0).iter().take(MAX_OUTLINES) {
+                    preview.lines.extend(outline(e).into_iter().map(|l| (l, theme::ACCENT)));
+                }
+            }
+            if pressed {
+                let ids = cx.ed.place_prefab(p);
+                after_placing(cx, ids, mods.shift);
+            }
+        }
+        Tool::Road => {
+            let near_last = cx.ed.road_points.last().is_some_and(|l| {
+                let at = Vec3::new(l.x, cx.ed.doc.terrain().sample(l.x, l.y), l.y);
+                cx.cam.project(at).is_some_and(|s| (s - m).length() < 9.0)
+            });
+            // Ein zweiter Klick auf den letzten Punkt schließt den Weg ab, also auch ein Doppelklick.
+            if pressed && near_last {
+                cx.ed.finish_road();
+                return;
+            }
+            if let (true, Some(p)) = (pressed, ground) {
+                cx.ed.road_points.push(flat(p));
+            }
+            let mut points = cx.ed.road_points.clone();
+            points.extend(ground.filter(|_| !near_last && !pressed).map(flat));
+            let line = cx.ed.road.line(cx.ed.doc.terrain(), &points);
+            draw_road(cx, preview, &line);
+            if line.is_empty() {
+                if let Some(p) = ground {
+                    let ring = circle(flat(p), cx.ed.road.width * 0.5);
+                    preview.lines.push((drape(cx.ed.doc.terrain(), ring), theme::ACCENT));
+                }
+            } else {
+                let (length, steep) = road::measure(&line);
+                cursor_note(ui, m, &format!("{length:.0} m   max. {steep:.0}°"));
+            }
+        }
+        Tool::Measure => {
+            let Some(p) = placement(cx, o, d) else {
+                if !down {
                     cx.ed.drag = Drag::None;
-                    cx.ed.doc.commit();
                 }
-            } else if pressed {
-                let grabbed = target_of(cx).and_then(|t| {
-                    let h = gizmo::pick(&*cx.cam, cx.ed.gizmo, &t, m)?;
-                    gizmo::begin(&*cx.cam, cx.ed.gizmo, t, h, m)
-                });
-                match grabbed {
-                    Some(g) => {
-                        cx.ed.doc.commit();
-                        cx.ed.drag = Drag::Gizmo(g);
-                    }
-                    None => cx.ed.selection = pick(cx, o, d),
+                return;
+            };
+            if pressed {
+                cx.ed.drag = Drag::Measure { from: p };
+            }
+            if let Drag::Measure { from } = cx.ed.drag {
+                cx.ed.measured = (from.distance(p) > 0.01).then_some((from, p));
+                if !down {
+                    cx.ed.drag = Drag::None;
                 }
             }
         }
+        Tool::Select => match cx.ed.drag {
+            Drag::Gizmo(g) if down => {
+                let snap = Snap { grid, angle: (cx.set.snap != mods.ctrl).then_some(cx.set.angle_snap) };
+                if let Some(t) = g.update(&*cx.cam, m, snap) {
+                    write_target(cx, &g, &t);
+                }
+            }
+            Drag::Gizmo(_) => {
+                cx.ed.drag = Drag::None;
+                cx.ed.doc.commit();
+                // Der Griff liegt oft genau über dem Element, das doppelt angeklickt wurde.
+                if double {
+                    cx.ed.selection = pick(cx, m, o, d).into_iter().collect();
+                }
+            }
+            _ => {
+                if pressed {
+                    let grabbed = target_of(cx).filter(|_| !mods.shift).and_then(|t| {
+                        let h = gizmo::pick(&*cx.cam, cx.ed.gizmo, &t, m)?;
+                        gizmo::begin(&*cx.cam, cx.ed.gizmo, t, h, m)
+                    });
+                    if let Some(g) = grabbed {
+                        cx.ed.doc.commit();
+                        cx.ed.grabbed = cx.ed.selected();
+                        cx.ed.drag = Drag::Gizmo(g);
+                        return;
+                    }
+                    cx.ed.drag = Drag::Select { from: m };
+                }
+                if let Drag::Select { from } = cx.ed.drag {
+                    select_or_frame(ui, cx, from, m, down, double, mods.shift);
+                }
+            }
+        },
         Tool::Generate => {}
+    }
+}
+
+/// Klick wählt aus, Ziehen spannt einen Rahmen auf. Ein Doppelklick wählt ein
+/// einzelnes Mitglied einer Gruppe, Umschalt ergänzt die Auswahl.
+fn select_or_frame(ui: &Ui, cx: &mut Cx, from: Pos2, to: Pos2, down: bool, double: bool, add: bool) {
+    let frame = egui::Rect::from_two_pos(from, to);
+    let dragged = frame.size().length() > 5.0;
+    if down {
+        if dragged {
+            let p = ui.painter();
+            p.rect_filled(frame, 0, theme::ACCENT.gamma_multiply(0.12));
+            p.rect_stroke(frame, 0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+        }
+        return;
+    }
+    cx.ed.drag = Drag::None;
+    if dragged {
+        let ids = cx.ed.doc.world().with_groups(framed(cx, frame));
+        if !add {
+            cx.ed.selection.clear();
+        }
+        cx.ed.selection.extend(ids);
+        return;
+    }
+    let (o, d) = cx.cam.ray(from);
+    let hit = pick(cx, from, o, d);
+    if double && !add {
+        cx.ed.selection = hit.into_iter().collect();
+    } else {
+        cx.ed.select(hit, add);
+    }
+}
+
+fn draw_road(cx: &Cx, preview: &mut Preview, line: &[Vec3]) {
+    let t = cx.ed.doc.terrain();
+    for p in &cx.ed.road_points {
+        preview.lines.push((drape(t, circle(*p, 0.8)), Color32::WHITE));
+    }
+    for (off, color) in [(0.0, theme::ACCENT.gamma_multiply(0.5)), (0.5, theme::ACCENT), (-0.5, theme::ACCENT)] {
+        let edge = line.windows(2).map(|s| {
+            let side = (flat(s[1]) - flat(s[0])).normalize_or_zero().perp() * off * cx.ed.road.width;
+            s[0] + Vec3::new(side.x, 0.1, side.y)
+        });
+        preview.lines.push((edge.collect(), color));
+    }
+}
+
+/// Messstrecke mit waagerechtem und senkrechtem Anteil.
+fn draw_measure(ui: &Ui, cx: &Cx) {
+    let Some((a, b)) = cx.ed.measured.filter(|_| cx.ed.tool == Tool::Measure) else {
+        return;
+    };
+    let corner = if a.y < b.y { b.with_y(a.y) } else { a.with_y(b.y) };
+    // Direkt auf die Oberfläche gezeichnet, damit nichts die Strecke verdeckt.
+    let line = |from: Vec3, to: Vec3, width: f32, color: Color32| {
+        if let (Some(p), Some(q)) = (cx.cam.project(from), cx.cam.project(to)) {
+            ui.painter().line_segment([p, q], egui::Stroke::new(width, color));
+        }
+    };
+    line(a, corner, 1.0, Color32::WHITE);
+    line(corner, b, 1.0, Color32::WHITE);
+    line(a, b, 2.5, theme::ACCENT);
+    for p in [a, b].into_iter().filter_map(|p| cx.cam.project(p)) {
+        ui.painter().circle_filled(p, 4.0, theme::ACCENT);
+    }
+    if let Some(m) = cx.cam.project(b) {
+        let m = Measurement::new(a, b).note(cx.lang, m);
+        cursor_note(ui, m.0, &m.1);
+    }
+}
+
+/// Auswertung einer Messstrecke von `a` nach `b`.
+pub struct Measurement {
+    pub distance: f32,
+    pub run: f32,
+    pub rise: f32,
+    pub slope: f32,
+}
+
+impl Measurement {
+    pub fn new(a: Vec3, b: Vec3) -> Self {
+        let (run, rise) = (flat(a).distance(flat(b)), b.y - a.y);
+        Self { distance: a.distance(b), run, rise, slope: rise.abs().atan2(run.max(1e-3)).to_degrees() }
+    }
+
+    /// Schafft die Testfigur den Sprung von `a` nach `b`?
+    pub fn can_jump(&self, running: bool) -> bool {
+        physics::jump_range(self.rise, running).is_some_and(|r| r >= self.run)
+    }
+
+    fn note(&self, lang: i18n::Lang, at: Pos2) -> (Pos2, String) {
+        let height = lang.t("Höhe|Height");
+        (at, format!("{:.2} m   {height} {:+.2} m   {:.0}°", self.distance, self.rise, self.slope))
     }
 }
 
@@ -438,10 +668,10 @@ fn end_stroke(cx: &mut Cx) {
 }
 
 /// Nach dem Setzen direkt anpassen; mit Umschalt weitere setzen.
-fn after_placing(cx: &mut Cx, new: Selection, keep_tool: bool) {
+fn after_placing(cx: &mut Cx, new: BTreeSet<ElementId>, keep_tool: bool) {
     if !keep_tool {
         cx.ed.tool = Tool::Select;
-        cx.ed.selection = Some(new);
+        cx.ed.selection = new;
     }
 }
 
@@ -458,18 +688,31 @@ fn cursor_note(ui: &Ui, m: Pos2, text: &str) {
     p.galley(rect.min + egui::vec2(8.0, 5.0), g, Color32::WHITE);
 }
 
+/// Mehr Umrisse gleichzeitig kosten nur Zeit und zeigen nichts mehr.
+const MAX_OUTLINES: usize = 200;
+
+fn outline(e: &Element) -> Vec<Vec<Vec3>> {
+    let hull = e.hull();
+    if let Ok(corners) = <&[Vec3; 8]>::try_from(hull.as_slice()) {
+        return box_lines(corners).collect();
+    }
+    let mut line = hull;
+    line.iter_mut().for_each(|p| p.y += 0.05);
+    line.extend(line.first().copied());
+    vec![line]
+}
+
 fn draw_selection(ui: &Ui, cx: &Cx, preview: &mut Preview, mouse: Option<Pos2>) {
+    draw_badges(ui, cx);
+    draw_measure(ui, cx);
     if cx.ed.tool != Tool::Select {
         return;
     }
-    if let Some((_, o)) = cx.ed.selected_object() {
-        preview.lines.extend(box_lines(&o.corners()).map(|l| (l, theme::ACCENT)));
+    for (_, e) in cx.ed.selected().iter().take(MAX_OUTLINES) {
+        preview.lines.extend(outline(e).into_iter().map(|l| (l, theme::ACCENT)));
     }
-    if let Some((_, s)) = cx.ed.selected_surface() {
-        let mut line = s.world_outline();
-        line.iter_mut().for_each(|p| p.y += 0.05);
-        line.extend(line.first().copied());
-        preview.lines.push((line, theme::ACCENT));
+    if matches!(cx.ed.drag, Drag::Select { .. }) {
+        return;
     }
     if let Some(t) = target_of(cx) {
         let hot = match cx.ed.drag {

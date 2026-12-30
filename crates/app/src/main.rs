@@ -136,13 +136,12 @@ fn run_jobs(
     mut jobs: ResMut<Jobs>,
     mut set: ResMut<Settings>,
     mut play: ResMut<playtest::Play>,
-    cam: Res<camera::OrbitCam>,
 ) {
     while let Some(done) = jobs.poll() {
         ed.finish(done, &mut jobs, &mut set);
     }
     if let Some(p) = ed.start_play.take() {
-        play.session = Some(playtest::begin(p, &cam));
+        play.session = Some(playtest::begin(p, ed.play_yaw));
     }
     if ed.autosave_due(&set) {
         ed.autosave_now(&mut jobs, None);

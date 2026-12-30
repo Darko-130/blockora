@@ -59,11 +59,14 @@ pub struct GrayObject {
     pub rotation: Quat,
     /// Maße in Metern (X, Y, Z).
     pub size: Vec3,
+    /// Gruppe, 0 = keine.
+    #[serde(default)]
+    pub group: u32,
 }
 
 impl GrayObject {
     pub fn new(kind: ObjectKind, position: Vec3) -> Self {
-        Self { kind, position, rotation: Quat::IDENTITY, size: kind.default_size() }
+        Self { kind, position, rotation: Quat::IDENTITY, size: kind.default_size(), group: 0 }
     }
 
     pub fn to_world(&self, p: Vec3) -> Vec3 {

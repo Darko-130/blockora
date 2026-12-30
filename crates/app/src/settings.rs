@@ -58,6 +58,11 @@ pub fn autosave_dir() -> PathBuf {
     xdg("XDG_DATA_HOME", ".local/share").join("autosave")
 }
 
+/// Hier liegen eigene Bausteine, für alle Projekte gemeinsam.
+pub fn prefab_dir() -> PathBuf {
+    xdg("XDG_DATA_HOME", ".local/share").join("prefabs")
+}
+
 impl Settings {
     /// Fehlende oder kaputte Einstellungen sind kein Fehler, dann gelten die Vorgaben.
     pub fn load() -> Self {

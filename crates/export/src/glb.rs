@@ -1,7 +1,7 @@
 //! Schreibt die Welt als binäres glTF 2.0.
 
 use crate::{Engine, ExportError};
-use blockora_core::{SurfaceKind, TriMesh, World};
+use blockora_core::{Element, Marker, MarkerKind, SurfaceKind, TriMesh, World, element};
 use glam::{Quat, Vec3};
 use gltf_json as json;
 use json::validation::Checked::Valid;
@@ -72,6 +72,11 @@ pub fn build(
         groups.extend(b.group("Terrain", children)?);
     }
 
+    // Gruppen werden eigene Knoten; ihre Mitglieder liegen relativ dazu.
+    let pivots = group_pivots(world);
+    let mut members: BTreeMap<u32, Vec<Node>> = BTreeMap::new();
+    let origin = |group: u32| pivots.get(&group).copied().unwrap_or(Vec3::ZERO);
+
     for kind in SurfaceKind::ALL {
         let mut children = Vec::new();
         for (i, s) in world.surfaces.values().filter(|s| s.kind == kind).enumerate() {
@@ -82,12 +87,13 @@ pub fn build(
             let suffix = if kind.is_solid() { col } else { "" };
             let spec = NodeSpec {
                 name: format!("{base}{suffix}"),
-                position: s.position,
+                position: s.position - origin(s.group),
                 rotation: Quat::from_rotation_y(s.yaw.to_radians()),
                 material,
                 extras: serde_json::json!({ "type": kind.default_tag(), "tag": s.tag }),
             };
-            children.extend(b.mesh_node(&s.mesh(), spec)?);
+            let node = b.mesh_node(&s.mesh(), spec)?;
+            sort_in(node, s.group, &pivots, &mut members, &mut children);
         }
         groups.extend(b.group(kind.export_name(), children)?);
     }
@@ -101,15 +107,44 @@ pub fn build(
             *n += 1;
             let spec = NodeSpec {
                 name: format!("{}_{n:02}{col}", o.kind.export_name()),
-                position: o.position,
+                position: o.position - origin(o.group),
                 rotation: o.rotation.normalize(),
                 material: gray,
                 extras: serde_json::json!({ "type": o.kind.export_name().to_lowercase() }),
             };
-            children.extend(b.mesh_node(&o.mesh(), spec)?);
+            let node = b.mesh_node(&o.mesh(), spec)?;
+            sort_in(node, o.group, &pivots, &mut members, &mut children);
         }
         groups.extend(b.group("Objects", children)?);
     }
+
+    let mut children = Vec::new();
+    for (name, m) in named_markers(world) {
+        let mut extras = serde_json::json!({ "type": m.kind.default_tag(), "tag": m.tag });
+        if m.kind.is_zone() {
+            extras["size"] = serde_json::json!(m.size.to_array());
+        }
+        let node = b.root.push(json::Node {
+            name: Some(name),
+            translation: Some((m.position - origin(m.group)).to_array()),
+            rotation: Some(json::scene::UnitQuaternion(m.rotation().to_array())),
+            extras: Some(serde_json::value::to_raw_value(&extras)?),
+            ..Default::default()
+        });
+        sort_in(Some(node), m.group, &pivots, &mut members, &mut children);
+    }
+    groups.extend(b.group("Markers", children)?);
+
+    let mut children = Vec::new();
+    for (i, (group, nodes)) in members.into_iter().enumerate() {
+        children.push(b.root.push(json::Node {
+            name: Some(format!("Group_{:02}", i + 1)),
+            translation: Some(origin(group).to_array()),
+            children: Some(nodes),
+            ..Default::default()
+        }));
+    }
+    groups.extend(b.group("Groups", children)?);
 
     let root = b.root.push(json::Node {
         name: Some(name.to_owned()),
@@ -120,6 +155,44 @@ pub fn build(
         b.root.push(json::Scene { name: Some(name.to_owned()), nodes: vec![root], extensions: None, extras: None });
     b.root.scene = Some(scene);
     b.finish()
+}
+
+/// Mitte der Unterseite je Gruppe. Gruppen mit nur einem Mitglied zählen nicht.
+fn group_pivots(world: &World) -> BTreeMap<u32, Vec3> {
+    let mut members: BTreeMap<u32, Vec<Element>> = BTreeMap::new();
+    for (id, group) in world.elements().filter(|(_, g)| *g != 0) {
+        members.entry(group).or_default().extend(world.element(id));
+    }
+    members
+        .into_iter()
+        .filter(|(_, m)| m.len() > 1)
+        .filter_map(|(g, m)| Some((g, element::base(element::bounds(&m)?))))
+        .collect()
+}
+
+/// Marker mit ihren Knotennamen, je Art durchnummeriert.
+pub fn named_markers(world: &World) -> impl Iterator<Item = (String, &Marker)> {
+    MarkerKind::ALL.into_iter().flat_map(|k| {
+        let same = world.markers.values().filter(move |m| m.kind == k).enumerate();
+        same.map(move |(i, m)| (format!("{}_{:02}", k.export_name(), i + 1), m))
+    })
+}
+
+type Node = json::Index<json::Node>;
+
+/// Ordnet einen Knoten seiner Gruppe zu, sonst seiner Kategorie.
+fn sort_in(
+    node: Option<Node>,
+    group: u32,
+    pivots: &BTreeMap<u32, Vec3>,
+    members: &mut BTreeMap<u32, Vec<Node>>,
+    category: &mut Vec<Node>,
+) {
+    if pivots.contains_key(&group) {
+        members.entry(group).or_default().extend(node);
+    } else {
+        category.extend(node);
+    }
 }
 
 fn linear(c: u8) -> f32 {

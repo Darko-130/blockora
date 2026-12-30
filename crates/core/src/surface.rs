@@ -68,6 +68,9 @@ pub struct Surface {
     pub size: Vec2,
     /// Drehung um Y in Grad.
     pub yaw: f32,
+    /// Gruppe, 0 = keine.
+    #[serde(default)]
+    pub group: u32,
 }
 
 impl Surface {
@@ -80,6 +83,7 @@ impl Surface {
             position,
             size,
             yaw: 0.0,
+            group: 0,
         }
     }
 

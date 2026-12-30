@@ -1,19 +1,29 @@
 //! Rechte Leiste: Einstellungen des Werkzeugs oder der Auswahl.
 
+use super::viewport::Measurement;
 use super::{Cx, icons, theme, tools, widgets};
-use crate::editor::{Selection, Tool};
+use crate::editor::{Dialog, Tool};
 use crate::i18n;
-use bevy_egui::egui::{Button, ComboBox, DragValue, RichText, Ui, collapsing_header::CollapsingHeader};
+use crate::physics::MAX_SLOPE;
+use bevy_egui::egui::{Align, Button, ComboBox, DragValue, Layout, RichText, Ui, collapsing_header::CollapsingHeader};
+use blockora_core::element::{base, bounds};
 use blockora_core::object::{MAX_SIZE, MIN_SIZE};
-use blockora_core::{BrushKind, LandformKind, SurfaceKind, SurfaceShape};
+use blockora_core::{
+    BrushKind, Element, ElementId, GrayObject, LandformKind, Marker, MarkerKind, Motion, Road, Surface, SurfaceKind,
+    SurfaceShape, road,
+};
 use glam::{EulerRot, Quat, Vec3};
+use std::collections::BTreeMap;
 
 pub fn show(ui: &mut Ui, cx: &mut Cx) {
     let lang = cx.lang;
-    match cx.ed.selection {
-        Some(Selection::Object(_)) if cx.ed.tool == Tool::Select => object(ui, cx),
-        Some(Selection::Surface(_)) if cx.ed.tool == Tool::Select => surface(ui, cx),
-        _ => {
+    let selected = if cx.ed.tool == Tool::Select { cx.ed.selected() } else { Vec::new() };
+    match selected.as_slice() {
+        [(id, Element::Object(o))] => object(ui, cx, *id, *o),
+        [(id, Element::Surface(s))] => surface(ui, cx, *id, s),
+        [(id, Element::Marker(m))] => marker(ui, cx, *id, m),
+        [_, _, ..] => several(ui, cx, &selected),
+        [] => {
             let title = lang.t(tools::name(cx.ed.tool));
             ui.heading(title);
             ui.label(RichText::new(lang.t(tools::hint(cx.ed.tool))).color(theme::WEAK));
@@ -73,6 +83,12 @@ fn tool(ui: &mut Ui, cx: &mut Cx) {
                 cx.ed.object_sizes[k as usize] = k.default_size();
             }
         }
+        Tool::Marker(_) => {
+            widgets::slider(ui, lang.t("Drehung|Rotation"), &mut cx.ed.object_yaw, -180.0..=180.0, "°", 1, false);
+        }
+        Tool::Prefab => prefab(ui, cx),
+        Tool::Road => road_tool(ui, cx),
+        Tool::Measure => measurement(ui, cx),
         Tool::Generate => generator(ui, cx),
     }
 }
@@ -147,7 +163,7 @@ fn generator(ui: &mut Ui, cx: &mut Cx) {
     widgets::percent(ui, lang.t("Wasser|Water"), &mut g.water);
     widgets::percent(ui, lang.t("Rauheit|Roughness"), &mut g.roughness);
     ui.checkbox(&mut g.island, lang.t("Als Insel|As an island"));
-    ui.checkbox(&mut cx.ed.generator_clear, lang.t("Flächen und Objekte entfernen|Remove surfaces and objects"));
+    ui.checkbox(&mut cx.ed.generator_clear, lang.t("Alles andere entfernen|Remove everything else"));
     ui.add_space(4.0);
     if widgets::primary(ui, lang.t("Welt erzeugen|Generate world"), !cx.jobs.is_blocking()).clicked() {
         cx.ed.generate(cx.jobs);
@@ -159,6 +175,78 @@ fn generator(ui: &mut Ui, cx: &mut Cx) {
         .small()
         .color(theme::WEAK),
     );
+}
+
+fn value(ui: &mut Ui, label: &str, text: String) {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 18.0;
+        value_row(ui, label, text);
+    });
+}
+
+fn value_row(ui: &mut Ui, label: &str, text: String) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).color(theme::WEAK));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(text));
+    });
+}
+
+fn prefab(ui: &mut Ui, cx: &mut Cx) {
+    let lang = cx.lang;
+    let Some((name, p)) = &cx.ed.prefab else {
+        return;
+    };
+    let (name, size) = (name.clone(), p.size());
+    value(ui, lang.t("Name|Name"), name.replace('_', " "));
+    value(ui, lang.t("Elemente|Elements"), p.len().to_string());
+    value(ui, lang.t("Maße|Size"), format!("{:.1} × {:.1} × {:.1} m", size.x, size.y, size.z));
+    widgets::slider(ui, lang.t("Drehung|Rotation"), &mut cx.ed.object_yaw, -180.0..=180.0, "°", 1, false);
+    if ui.button(RichText::new(lang.t("Baustein löschen …|Delete prefab …")).color(theme::DANGER)).clicked() {
+        cx.ed.dialog = Some(Dialog::DeletePrefab { name });
+    }
+}
+
+fn road_tool(ui: &mut Ui, cx: &mut Cx) {
+    let lang = cx.lang;
+    let r = &mut cx.ed.road;
+    widgets::slider(ui, lang.t("Breite|Width"), &mut r.width, 1.0..=50.0, " m", 1, true)
+        .on_hover_text(lang.t("Strg + Mausrad|Ctrl + wheel"));
+    widgets::slider(ui, lang.t("Böschung|Shoulder"), &mut r.shoulder, 0.5..=60.0, " m", 1, true)
+        .on_hover_text(lang.t("Übergang zum Gelände auf jeder Seite|Transition to the terrain on each side"));
+    widgets::slider(ui, lang.t("Gefälle glätten|Smooth slopes"), &mut r.smoothing, 0.0..=200.0, " m", 0, false)
+        .on_hover_text(lang.t(
+            "Je größer, desto gleichmäßiger die Steigung, dafür mehr Einschnitte und Dämme|Higher values give a steadier slope but deeper cuts and dams",
+        ));
+    if ui.button(lang.t("Zurücksetzen|Reset")).clicked() {
+        cx.ed.road = Road::default();
+    }
+    let line = cx.ed.road.line(cx.ed.doc.terrain(), &cx.ed.road_points);
+    if !line.is_empty() {
+        let (length, steep) = road::measure(&line);
+        value(ui, lang.t("Länge|Length"), format!("{length:.0} m"));
+        value(ui, lang.t("Größte Steigung|Steepest slope"), format!("{steep:.0}°"));
+        if widgets::primary(ui, lang.t("Weg anlegen|Build road"), true).clicked() {
+            cx.ed.finish_road();
+        }
+    }
+}
+
+fn measurement(ui: &mut Ui, cx: &mut Cx) {
+    let lang = cx.lang;
+    let Some((a, b)) = cx.ed.measured else {
+        return;
+    };
+    let m = Measurement::new(a, b);
+    value(ui, lang.t("Abstand|Distance"), format!("{:.2} m", m.distance));
+    value(ui, lang.t("Waagerecht|Horizontal"), format!("{:.2} m", m.run));
+    value(ui, lang.t("Höhenunterschied|Height difference"), format!("{:+.2} m", m.rise));
+    value(ui, lang.t("Steigung|Slope"), format!("{:.1}°", m.slope));
+    ui.add_space(6.0);
+    ui.label(RichText::new(lang.t("Mit der Testfigur|With the test character")).font(theme::medium(12.0)));
+    let answer = |yes: bool| lang.t(if yes { "ja|yes" } else { "nein|no" }).to_owned();
+    value(ui, lang.t("Steigung begehbar (bis 50°)|Walkable slope (up to 50°)"), answer(m.slope <= MAX_SLOPE));
+    value(ui, lang.t("Sprung aus dem Gehen|Jump while walking"), answer(m.can_jump(false)));
+    value(ui, lang.t("Sprung aus dem Rennen|Jump while running"), answer(m.can_jump(true)));
 }
 
 fn actions(ui: &mut Ui, cx: &mut Cx, ground: bool) {
@@ -175,17 +263,103 @@ fn actions(ui: &mut Ui, cx: &mut Cx, ground: bool) {
         {
             cx.ed.drop_to_ground();
         }
+        if cx.ed.can_group()
+            && widgets::icon_button(ui, icons::GROUP, lang.t("Gruppieren (Strg + G)|Group (Ctrl + G)"), false).clicked()
+        {
+            cx.ed.group_selection();
+        }
+        let tip = lang.t("Gruppe auflösen (Strg + Umschalt + G)|Ungroup (Ctrl + Shift + G)");
+        if cx.ed.can_ungroup() && widgets::icon_button(ui, icons::UNGROUP, tip, false).clicked() {
+            cx.ed.ungroup_selection();
+        }
         if widgets::icon_button(ui, icons::TRASH, lang.t("Löschen (Entf)|Delete (Del)"), false).clicked() {
             cx.ed.delete_selection();
         }
     });
+    if ui.button(lang.t("Als Baustein speichern …|Save as prefab …")).clicked() {
+        cx.ed.dialog = Some(Dialog::SavePrefab { name: String::new() });
+    }
 }
 
-fn object(ui: &mut Ui, cx: &mut Cx) {
+fn several(ui: &mut Ui, cx: &mut Cx, selected: &[(ElementId, Element)]) {
     let lang = cx.lang;
-    let Some((id, mut o)) = cx.ed.selected_object() else {
+    let first = selected.first().map_or(0, |(_, e)| e.group());
+    let one_group = first != 0 && selected.iter().all(|(_, e)| e.group() == first);
+    let title = if one_group { lang.t("Gruppe|Group") } else { lang.t("Mehrere Elemente|Several elements") };
+    ui.heading(title);
+    let count = |f: fn(&Element) -> bool| selected.iter().filter(|(_, e)| f(e)).count();
+    for (label, n) in [
+        ("Objekte|Objects", count(|e| matches!(e, Element::Object(_)))),
+        ("Flächen|Surfaces", count(|e| matches!(e, Element::Surface(_)))),
+        ("Marker|Markers", count(|e| matches!(e, Element::Marker(_)))),
+    ] {
+        if n > 0 {
+            value(ui, lang.t(label), n.to_string());
+        }
+    }
+    let Some(b) = bounds(selected.iter().map(|(_, e)| e)) else {
         return;
     };
+    let (from, size) = (base(b), b.1 - b.0);
+    value(ui, lang.t("Maße|Size"), format!("{:.1} × {:.1} × {:.1} m", size.x, size.y, size.z));
+    let mut p = from.to_array();
+    if widgets::vec3(
+        ui,
+        lang.t("Position der Mitte (X, Y, Z)|Position of the centre (X, Y, Z)"),
+        &mut p,
+        0.05,
+        -5000.0..=5000.0,
+        " m",
+    ) {
+        let m = Motion::shift(Vec3::from_array(p) - from);
+        cx.ed.move_elements("Verschieben|Move", selected, &m);
+    }
+    actions(ui, cx, true);
+}
+
+fn marker(ui: &mut Ui, cx: &mut Cx, id: ElementId, old: &Marker) {
+    let lang = cx.lang;
+    let mut m = old.clone();
+    ui.heading(lang.t(i18n::marker(m.kind)));
+    ComboBox::from_id_salt("marker").selected_text(lang.t(i18n::marker(m.kind))).width(ui.available_width()).show_ui(
+        ui,
+        |ui| {
+            for k in MarkerKind::ALL {
+                ui.selectable_value(&mut m.kind, k, lang.t(i18n::marker(k)));
+            }
+        },
+    );
+    if m.kind != old.kind {
+        // Eigene Tags bleiben erhalten, Vorgaben wechseln mit.
+        let fresh = Marker::new(m.kind, m.position);
+        m.size = fresh.size;
+        if m.tag == old.kind.default_tag() {
+            m.tag = fresh.tag;
+        }
+    }
+    ui.label(lang.t("Typ-Tag|Type tag"))
+        .on_hover_text(lang.t("Landet beim Export in den Metadaten des Knotens|Exported as node metadata"));
+    ui.add(widgets::field(&mut m.tag).desired_width(f32::INFINITY).char_limit(64));
+    let mut p = m.position.to_array();
+    if widgets::vec3(ui, lang.t("Position (X, Y, Z)|Position (X, Y, Z)"), &mut p, 0.05, -5000.0..=5000.0, " m") {
+        m.position = Vec3::from_array(p);
+    }
+    widgets::slider(ui, lang.t("Drehung|Rotation"), &mut m.yaw, -180.0..=180.0, "°", 1, false);
+    if m.kind.is_zone() {
+        let mut s = m.size.to_array();
+        if widgets::vec3(ui, lang.t("Maße (B, H, T)|Size (W, H, D)"), &mut s, 0.05, MIN_SIZE..=MAX_SIZE, " m") {
+            m.size = Vec3::from_array(s);
+        }
+    }
+    if m != *old {
+        cx.ed.doc.begin("Marker ändern|Change marker");
+        cx.ed.doc.replace(id, Element::Marker(m));
+    }
+    actions(ui, cx, true);
+}
+
+fn object(ui: &mut Ui, cx: &mut Cx, id: ElementId, mut o: GrayObject) {
+    let lang = cx.lang;
     ui.heading(lang.t(i18n::object(o.kind)));
     let mut changed = false;
     let mut p = o.position.to_array();
@@ -208,16 +382,13 @@ fn object(ui: &mut Ui, cx: &mut Cx) {
     }
     if changed {
         cx.ed.doc.begin("Objekt ändern|Change object");
-        cx.ed.doc.set_object(id, Some(o));
+        cx.ed.doc.replace(id, Element::Object(o));
     }
     actions(ui, cx, true);
 }
 
-fn surface(ui: &mut Ui, cx: &mut Cx) {
+fn surface(ui: &mut Ui, cx: &mut Cx, id: ElementId, old: &Surface) {
     let lang = cx.lang;
-    let Some((id, old)) = cx.ed.selected_surface() else {
-        return;
-    };
     let mut s = old.clone();
     ui.heading(lang.t(i18n::surface(s.kind)));
     let kind = s.kind;
@@ -268,9 +439,9 @@ fn surface(ui: &mut Ui, cx: &mut Cx) {
     ui.label(lang.t("Typ-Tag|Type tag"))
         .on_hover_text(lang.t("Landet beim Export in den Metadaten des Knotens|Exported as node metadata"));
     ui.add(widgets::field(&mut s.tag).desired_width(f32::INFINITY).char_limit(64));
-    if cx.ed.doc.world().surfaces.get(&id) != Some(&s) {
+    if s != *old {
         cx.ed.doc.begin("Fläche ändern|Change surface");
-        cx.ed.doc.set_surface(id, Some(s));
+        cx.ed.doc.replace(id, Element::Surface(s));
     }
     actions(ui, cx, false);
 }
@@ -278,34 +449,57 @@ fn surface(ui: &mut Ui, cx: &mut Cx) {
 fn outline(ui: &mut Ui, cx: &mut Cx) {
     let lang = cx.lang;
     let w = cx.ed.doc.world();
-    let count = w.objects.len() + w.surfaces.len();
+    // Gruppen als eine Zeile, danach alles Einzelne.
+    let mut groups: BTreeMap<u32, Vec<ElementId>> = BTreeMap::new();
+    let mut loose = Vec::new();
+    for (id, g) in w.elements() {
+        if g == 0 { loose.push(id) } else { groups.entry(g).or_default().push(id) }
+    }
+    let count = loose.len() + groups.len();
     let mut click = None;
-    CollapsingHeader::new(format!("{} ({count})", lang.t("In dieser Welt|In this world")))
-        .id_salt("outline")
-        .default_open(true)
-        .show_unindented(ui, |ui| {
-            if count == 0 {
-                ui.weak(lang.t("Noch keine Flächen oder Objekte|No surfaces or objects yet"));
+    let title = format!("{} ({count})", lang.t("In dieser Welt|In this world"));
+    CollapsingHeader::new(title).id_salt("outline").default_open(true).show_unindented(ui, |ui| {
+        if count == 0 {
+            ui.weak(lang.t("Noch nichts gesetzt|Nothing placed yet"));
+        }
+        ui.spacing_mut().item_spacing.y = 1.0;
+        for (g, ids) in &groups {
+            let label = format!("{} {g}  ({})", lang.t("Gruppe|Group"), ids.len());
+            let on = ids.iter().all(|id| cx.ed.selection.contains(id));
+            if widgets::row(ui, icons::GROUP, &label, on).clicked() {
+                click = ids.first().copied();
             }
-            ui.spacing_mut().item_spacing.y = 1.0;
-            for (id, s) in &w.surfaces {
-                let sel = Selection::Surface(*id);
-                let label = format!("{}  {:.1} m", lang.t(i18n::surface(s.kind)), s.position.y);
-                if widgets::row(ui, tools::surface_icon(s.kind), &label, cx.ed.selection == Some(sel)).clicked() {
-                    click = Some(sel);
+        }
+        for id in loose {
+            let (icon, label) = match w.element(id) {
+                Some(Element::Surface(s)) => {
+                    (tools::surface_icon(s.kind), format!("{}  {:.1} m", lang.t(i18n::surface(s.kind)), s.position.y))
                 }
-            }
-            for (id, o) in &w.objects {
-                let sel = Selection::Object(*id);
-                let label = format!("{} {id}", lang.t(i18n::object(o.kind)));
-                if widgets::row(ui, tools::object_icon(o.kind), &label, cx.ed.selection == Some(sel)).clicked() {
-                    click = Some(sel);
+                Some(Element::Object(o)) => {
+                    (tools::object_icon(o.kind), format!("{} {}", lang.t(i18n::object(o.kind)), number(id)))
                 }
+                Some(Element::Marker(m)) => {
+                    (tools::marker_icon(m.kind), format!("{}  {}", lang.t(i18n::marker(m.kind)), m.tag))
+                }
+                None => continue,
+            };
+            if widgets::row(ui, icon, &label, cx.ed.selection.contains(&id)).clicked() {
+                click = Some(id);
             }
-        });
-    if let Some(s) = click {
-        cx.ed.set_tool(Tool::Select);
-        cx.ed.selection = Some(s);
+        }
+    });
+    if click.is_some() {
+        let add = ui.input(|i| i.modifiers.shift) && cx.ed.tool == Tool::Select;
+        if cx.ed.tool != Tool::Select {
+            cx.ed.set_tool(Tool::Select);
+        }
+        cx.ed.select(click, add);
+    }
+}
+
+fn number(id: ElementId) -> u32 {
+    match id {
+        ElementId::Object(i) | ElementId::Surface(i) | ElementId::Marker(i) => i,
     }
 }
 

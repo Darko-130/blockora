@@ -2,17 +2,20 @@
 
 use crate::jobs::{Done, Jobs};
 use crate::physics::Physics;
-use crate::settings::{Settings, autosave_dir};
+use crate::settings::{Settings, autosave_dir, prefab_dir};
 use crate::ui::file_dialog::FileDialog;
 use bevy::prelude::Resource;
+use bevy_egui::egui::Pos2;
+use blockora_core::element::{base, bounds};
 use blockora_core::landform::SEABED_DEPTH;
 use blockora_core::object::{MAX_SIZE, MIN_SIZE};
 use blockora_core::{
-    BrushKind, Document, GeneratorParams, GrayObject, Landform, LandformKind, ObjectKind, Surface, SurfaceKind,
-    SurfaceShape, World, generator, project,
+    BrushKind, Document, Element, ElementId, GeneratorParams, GrayObject, Landform, LandformKind, Marker, MarkerKind,
+    Motion, ObjectKind, Prefab, Road, Surface, SurfaceKind, SurfaceShape, World, generator, prefab, project,
 };
 use blockora_export::{Engine, ExportOptions};
 use glam::{EulerRot, Quat, Vec2, Vec3};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -24,13 +27,11 @@ pub enum Tool {
     Form(LandformKind),
     Surface(SurfaceKind),
     Object(ObjectKind),
+    Marker(MarkerKind),
+    Prefab,
+    Road,
+    Measure,
     Generate,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Selection {
-    Object(u32),
-    Surface(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +57,8 @@ pub enum Dialog {
     File(FileDialog),
     Export(ExportForm),
     Recover(Vec<PathBuf>),
+    SavePrefab { name: String },
+    DeletePrefab { name: String },
     Help,
 }
 
@@ -86,11 +89,26 @@ pub struct SurfacePreset {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Drag {
     None,
-    Stroke { last: Vec2 },
-    Ramp { from: Vec3 },
-    Form { at: Vec3 },
-    Surface { from: Vec3 },
+    Stroke {
+        last: Vec2,
+    },
+    Ramp {
+        from: Vec3,
+    },
+    Form {
+        at: Vec3,
+    },
+    Surface {
+        from: Vec3,
+    },
     Gizmo(crate::gizmo::GizmoDrag),
+    /// Klick oder Auswahlrahmen, je nachdem, wie weit gezogen wird.
+    Select {
+        from: Pos2,
+    },
+    Measure {
+        from: Vec3,
+    },
 }
 
 #[derive(Resource)]
@@ -117,7 +135,16 @@ pub struct Editor {
     pub object_yaw: f32,
     pub generator: GeneratorParams,
     pub generator_clear: bool,
-    pub selection: Option<Selection>,
+    pub selection: BTreeSet<ElementId>,
+    /// Zustand der Auswahl beim Anfassen eines Griffs.
+    pub grabbed: Vec<(ElementId, Element)>,
+    /// Gesetzte Punkte des Wegs, der gerade entsteht.
+    pub road_points: Vec<Vec2>,
+    pub road: Road,
+    pub measured: Option<(Vec3, Vec3)>,
+    /// Namen der gespeicherten Bausteine und der gerade gewählte.
+    pub prefabs: Vec<String>,
+    pub prefab: Option<(String, Prefab)>,
     pub gizmo: GizmoMode,
     pub drag: Drag,
     pub dialog: Option<Dialog>,
@@ -127,6 +154,7 @@ pub struct Editor {
     pub quit: bool,
     /// Die Physik ist fertig gebaut, der Testmodus kann beginnen.
     pub start_play: Option<Box<Physics>>,
+    pub play_yaw: f32,
     autosaved_state: Option<u64>,
     last_autosave: Instant,
 }
@@ -179,7 +207,13 @@ impl Editor {
             object_yaw: 0.0,
             generator: GeneratorParams::default(),
             generator_clear: true,
-            selection: None,
+            selection: BTreeSet::new(),
+            grabbed: Vec::new(),
+            road_points: Vec::new(),
+            road: Road::default(),
+            measured: None,
+            prefabs: list_prefabs(),
+            prefab: None,
             gizmo: GizmoMode::Move,
             drag: Drag::None,
             dialog: None,
@@ -187,6 +221,7 @@ impl Editor {
             replaced: true,
             quit: false,
             start_play: None,
+            play_yaw: 0.0,
             autosaved_state: None,
             last_autosave: Instant::now(),
         }
@@ -212,18 +247,33 @@ impl Editor {
         }
     }
 
-    pub fn selected_object(&self) -> Option<(u32, GrayObject)> {
-        match self.selection {
-            Some(Selection::Object(id)) => self.doc.world().objects.get(&id).map(|o| (id, *o)),
-            _ => None,
+    pub fn selected(&self) -> Vec<(ElementId, Element)> {
+        let w = self.doc.world();
+        self.selection.iter().filter_map(|id| Some((*id, w.element(*id)?))).collect()
+    }
+
+    /// Wählt `id` samt seiner Gruppe. `toggle` ergänzt oder entfernt nur.
+    pub fn select(&mut self, id: Option<ElementId>, toggle: bool) {
+        let ids = self.doc.world().with_groups(id);
+        if !toggle {
+            self.selection = ids;
+        } else if ids.is_subset(&self.selection) {
+            self.selection.retain(|i| !ids.contains(i));
+        } else {
+            self.selection.extend(ids);
         }
     }
 
-    pub fn selected_surface(&self) -> Option<(u32, &Surface)> {
-        match self.selection {
-            Some(Selection::Surface(id)) => self.doc.world().surfaces.get(&id).map(|s| (id, s)),
-            _ => None,
-        }
+    /// Alles außer Flächen, die die ganze Welt bedecken.
+    pub fn select_all(&mut self) {
+        self.set_tool(Tool::Select);
+        let w = self.doc.world();
+        let size = w.terrain.cells() as f32;
+        let sea = |id: ElementId| match id {
+            ElementId::Surface(i) => w.surfaces.get(&i).is_some_and(|s| s.size.min_element() >= size),
+            _ => false,
+        };
+        self.selection = w.elements().map(|(id, _)| id).filter(|id| !sea(*id)).collect();
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
@@ -231,8 +281,10 @@ impl Editor {
             self.cancel_drag();
         }
         self.tool = tool;
+        self.road_points.clear();
+        self.measured = None;
         if tool != Tool::Select {
-            self.selection = None;
+            self.selection.clear();
         }
     }
 
@@ -245,17 +297,14 @@ impl Editor {
     /// Nach Undo/Redo kann die Auswahl verschwunden sein.
     fn drop_stale_selection(&mut self) {
         let w = self.doc.world();
-        let alive = match self.selection {
-            Some(Selection::Object(id)) => w.objects.contains_key(&id),
-            Some(Selection::Surface(id)) => w.surfaces.contains_key(&id),
-            None => true,
-        };
-        if !alive {
-            self.selection = None;
-        }
+        self.selection.retain(|id| w.element(*id).is_some());
     }
 
     pub fn undo(&mut self) {
+        // Während ein Weg entsteht, nimmt Rückgängig den letzten Punkt zurück.
+        if self.road_points.pop().is_some() {
+            return;
+        }
         self.drag = Drag::None;
         self.doc.undo();
         self.drop_stale_selection();
@@ -269,34 +318,179 @@ impl Editor {
 
     pub fn delete_selection(&mut self) {
         self.doc.begin("Löschen|Delete");
-        match self.selection.take() {
-            Some(Selection::Object(id)) => self.doc.set_object(id, None),
-            Some(Selection::Surface(id)) => self.doc.set_surface(id, None),
-            None => {}
+        for id in std::mem::take(&mut self.selection) {
+            self.doc.remove(id);
         }
         self.doc.commit();
     }
 
+    /// Legt Kopien neben das Original. Gruppen bleiben zusammen und bekommen eine eigene Nummer.
     pub fn duplicate_selection(&mut self) {
+        let mut copies: Vec<Element> = self.selected().into_iter().map(|(_, e)| e).collect();
+        let Some((lo, hi)) = bounds(&copies) else {
+            return;
+        };
+        let offset = match copies.as_slice() {
+            [Element::Object(o)] => o.rotation * Vec3::X * o.size.x,
+            _ => Vec3::X * (hi.x - lo.x).clamp(1.0, 50.0),
+        };
         self.doc.begin("Duplizieren|Duplicate");
-        if let Some((_, mut o)) = self.selected_object() {
-            o.position += o.rotation * Vec3::X * o.size.x;
-            self.selection = Some(Selection::Object(self.doc.add_object(o)));
-        } else if let Some((_, s)) = self.selected_surface() {
-            let mut s = s.clone();
-            s.position.x += s.size.x.min(50.0);
-            self.selection = Some(Selection::Surface(self.doc.add_surface(s)));
+        let mut groups = BTreeMap::new();
+        for e in &mut copies {
+            e.apply(&Motion::shift(offset));
+            if e.group() != 0 {
+                let doc = &mut self.doc;
+                e.set_group(*groups.entry(e.group()).or_insert_with(|| doc.new_id()));
+            }
+        }
+        self.selection = copies.into_iter().map(|e| self.doc.add(e)).collect();
+        self.doc.commit();
+    }
+
+    /// Wendet eine Bewegung auf `elements` an; ausgegangen wird vom übergebenen Zustand.
+    pub fn move_elements(&mut self, label: &'static str, elements: &[(ElementId, Element)], m: &Motion) {
+        self.doc.begin(label);
+        for (id, e) in elements {
+            let mut e = e.clone();
+            e.apply(m);
+            self.doc.replace(*id, e);
+        }
+    }
+
+    /// Setzt lose Elemente einzeln auf den Boden, Gruppen als Ganzes. Flächen bleiben liegen.
+    pub fn drop_to_ground(&mut self) {
+        const LABEL: &str = "Auf Boden setzen|Drop to ground";
+        let mut units: Vec<Vec<(ElementId, Element)>> = Vec::new();
+        let mut groups: BTreeMap<u32, Vec<(ElementId, Element)>> = BTreeMap::new();
+        for (id, e) in self.selected() {
+            match e.group() {
+                0 if matches!(e, Element::Surface(_)) => {}
+                0 => units.push(vec![(id, e)]),
+                g => groups.entry(g).or_default().push((id, e)),
+            }
+        }
+        units.extend(groups.into_values());
+        for unit in units {
+            let at = match unit.as_slice() {
+                [(_, e)] => e.position(),
+                _ => match bounds(unit.iter().map(|(_, e)| e)) {
+                    Some(b) => base(b),
+                    None => continue,
+                },
+            };
+            let up = self.doc.terrain().sample(at.x, at.z) - at.y;
+            self.move_elements(LABEL, &unit, &Motion::shift(Vec3::Y * up));
         }
         self.doc.commit();
     }
 
-    pub fn drop_to_ground(&mut self) {
-        if let Some((id, mut o)) = self.selected_object() {
-            o.position.y = self.doc.terrain().sample(o.position.x, o.position.z);
-            self.doc.begin("Auf Boden setzen|Drop to ground");
-            self.doc.set_object(id, Some(o));
+    fn regroup(&mut self, label: &'static str, group: u32) {
+        self.doc.begin(label);
+        for (id, mut e) in self.selected() {
+            e.set_group(group);
+            self.doc.replace(id, e);
+        }
+        self.doc.commit();
+    }
+
+    pub fn can_group(&self) -> bool {
+        let groups: BTreeSet<u32> = self.selected().iter().map(|(_, e)| e.group()).collect();
+        self.selection.len() > 1 && (groups.len() > 1 || groups.contains(&0))
+    }
+
+    pub fn can_ungroup(&self) -> bool {
+        self.selected().iter().any(|(_, e)| e.group() != 0)
+    }
+
+    pub fn group_selection(&mut self) {
+        if self.can_group() {
+            let group = self.doc.new_id();
+            self.regroup("Gruppieren|Group", group);
+        }
+    }
+
+    pub fn ungroup_selection(&mut self) {
+        if self.can_ungroup() {
+            self.regroup("Gruppe auflösen|Ungroup", 0);
+        }
+    }
+
+    // --- Bausteine --------------------------------------------------------
+
+    pub fn save_prefab(&mut self, name: &str, set: &Settings) {
+        let lang = set.language;
+        let name = blockora_export::safe_name(name);
+        let elements = self.selected().into_iter().map(|(_, e)| e).collect();
+        let Some(p) = Prefab::new(elements).filter(|_| !name.is_empty()) else {
+            return;
+        };
+        match p.save(&prefab_path(&name)) {
+            Ok(()) => {
+                self.prefabs = list_prefabs();
+                self.toast(lang.t("Baustein gespeichert|Prefab saved"), false);
+            }
+            Err(e) => {
+                let text = lang.t("Speichern fehlgeschlagen|Saving failed");
+                self.toast(format!("{text}: {}", lang.project_error(&e)), true);
+            }
+        }
+    }
+
+    pub fn choose_prefab(&mut self, name: &str, set: &Settings) {
+        match Prefab::load(&prefab_path(name)) {
+            Ok(p) => {
+                self.set_tool(Tool::Prefab);
+                self.prefab = Some((name.to_owned(), p));
+            }
+            Err(e) => {
+                let text = set.language.t("Öffnen fehlgeschlagen|Opening failed");
+                self.toast(format!("{text}: {name}. {}", set.language.project_error(&e)), true);
+                self.prefabs = list_prefabs();
+            }
+        }
+    }
+
+    pub fn delete_prefab(&mut self, name: &str, set: &Settings) {
+        if let Err(e) = std::fs::remove_file(prefab_path(name)) {
+            let text = set.language.io_error(&e);
+            self.toast(text, true);
+        }
+        self.prefabs = list_prefabs();
+        if self.tool == Tool::Prefab {
+            self.prefab = None;
+            self.set_tool(Tool::Select);
+        }
+    }
+
+    pub fn place_prefab(&mut self, at: Vec3) -> BTreeSet<ElementId> {
+        let Some((_, p)) = &self.prefab else {
+            return BTreeSet::new();
+        };
+        let group = if p.len() > 1 { self.doc.new_id() } else { 0 };
+        let elements = p.place(at, self.object_yaw, group);
+        self.doc.begin("Baustein|Prefab");
+        let ids = elements.into_iter().map(|e| self.doc.add(e)).collect();
+        self.doc.commit();
+        ids
+    }
+
+    // --- Wege -------------------------------------------------------------
+
+    pub fn finish_road(&mut self) {
+        let points = std::mem::take(&mut self.road_points);
+        let road = self.road;
+        let line = road.line(self.doc.terrain(), &points);
+        if let Some(rect) = road.affected(self.doc.terrain(), &line) {
+            self.doc.begin("Weg|Road");
+            self.doc.edit_terrain(rect, |t| road.apply(t, &line));
             self.doc.commit();
         }
+    }
+
+    pub fn pending_marker(&self, kind: MarkerKind, at: Vec3) -> Marker {
+        let mut m = Marker::new(kind, at);
+        m.yaw = self.object_yaw;
+        m
     }
 
     pub fn pending_object(&self, kind: ObjectKind, at: Vec3) -> GrayObject {
@@ -339,7 +533,9 @@ impl Editor {
         self.name =
             path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         self.path = path;
-        self.selection = None;
+        self.selection.clear();
+        self.road_points.clear();
+        self.measured = None;
         self.drag = Drag::None;
         self.replaced = true;
         self.autosaved_state = None;
@@ -450,8 +646,12 @@ impl Editor {
         for id in old {
             self.doc.set_surface(id, None);
         }
+        let markers: Vec<u32> = if clear { self.doc.world().markers.keys().copied().collect() } else { Vec::new() };
         for id in objects {
             self.doc.set_object(id, None);
+        }
+        for id in markers {
+            self.doc.set_marker(id, None);
         }
         if with_sea {
             self.doc.add_surface(sea(cells, 0.0));
@@ -551,6 +751,24 @@ impl Editor {
     }
 }
 
+pub fn prefab_path(name: &str) -> PathBuf {
+    prefab_dir().join(format!("{name}.{}", prefab::EXTENSION))
+}
+
+fn list_prefabs() -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir(prefab_dir()) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = dir
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == prefab::EXTENSION))
+        .filter_map(|p| Some(p.file_stem()?.to_str()?.to_owned()))
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names
+}
+
 /// `<Prozess>-<Name>.blockora`: So stören sich mehrere offene Fenster nicht.
 fn own_autosave(name: &str) -> PathBuf {
     let name = blockora_export::safe_name(name);
@@ -612,7 +830,93 @@ pub fn autosave_title(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::alive_blockora;
+    use super::*;
+
+    fn editor_with_three() -> Editor {
+        let mut ed = Editor::new();
+        for x in [0.0, 5.0, 10.0] {
+            ed.doc.add_object(GrayObject::new(ObjectKind::Cube, Vec3::new(x, 0.0, 0.0)));
+        }
+        ed.doc.add(Element::Marker(Marker::new(MarkerKind::Enemy, Vec3::new(5.0, 2.0, 0.0))));
+        ed.doc.commit();
+        ed.tool = Tool::Select;
+        ed
+    }
+
+    fn groups(ed: &Editor) -> BTreeSet<u32> {
+        ed.doc.world().elements().map(|(_, g)| g).collect()
+    }
+
+    #[test]
+    fn groups_select_move_and_copy_together() {
+        let mut ed = editor_with_three();
+        let ids: Vec<ElementId> = ed.doc.world().elements().map(|(id, _)| id).collect();
+        ed.select(Some(ids[0]), false);
+        assert!(!ed.can_group());
+        ed.select(Some(ids[1]), true);
+        ed.group_selection();
+        assert!(!ed.can_group() && ed.can_ungroup());
+        ed.select(Some(ids[1]), false);
+        assert_eq!(ed.selection, [ids[0], ids[1]].into());
+        ed.select(Some(ids[0]), true);
+        assert!(ed.selection.is_empty());
+
+        ed.select(Some(ids[0]), false);
+        ed.duplicate_selection();
+        assert_eq!(ed.doc.world().elements().count(), 6);
+        assert_eq!(groups(&ed).len(), 3, "Kopie braucht eine eigene Gruppe");
+        assert!(ed.selection.is_disjoint(&ids.iter().copied().collect()));
+        ed.delete_selection();
+        assert_eq!(ed.doc.world().elements().count(), 4);
+        ed.select_all();
+        ed.ungroup_selection();
+        assert_eq!(groups(&ed), [0].into());
+        for _ in 0..4 {
+            ed.undo();
+        }
+        assert_eq!(groups(&ed), [0].into());
+        assert_eq!(ed.doc.world().elements().count(), 4);
+    }
+
+    #[test]
+    fn groups_drop_as_one_and_loose_parts_alone() {
+        let mut ed = editor_with_three();
+        ed.select_all();
+        ed.drop_to_ground();
+        assert!(ed.selected().iter().all(|(_, e)| e.position().y == 0.0));
+        ed.undo();
+        ed.group_selection();
+        let all = ed.selected();
+        ed.move_elements("x|x", &all, &Motion::shift(Vec3::Y * 7.0));
+        ed.doc.commit();
+        ed.drop_to_ground();
+        let ys: Vec<f32> = ed.selected().iter().map(|(_, e)| e.position().y).collect();
+        assert_eq!(ys, [0.0, 0.0, 0.0, 2.0]);
+    }
+
+    #[test]
+    fn prefab_is_placed_as_a_new_group_each_time() {
+        let mut ed = editor_with_three();
+        ed.select_all();
+        let elements = ed.selected().into_iter().map(|(_, e)| e).collect();
+        ed.prefab = Prefab::new(elements).map(|p| ("haus".to_owned(), p));
+        let a = ed.place_prefab(Vec3::X * 40.0);
+        let b = ed.place_prefab(Vec3::X * 80.0);
+        assert!(a.len() == 4 && b.len() == 4 && a.is_disjoint(&b));
+        assert_eq!(groups(&ed).len(), 3);
+        ed.undo();
+        assert_eq!(ed.doc.world().elements().count(), 8);
+    }
+
+    #[test]
+    fn undo_removes_road_points_before_touching_the_world() {
+        let mut ed = editor_with_three();
+        ed.road_points = vec![Vec2::ZERO, Vec2::X * 50.0];
+        ed.undo();
+        assert_eq!((ed.road_points.len(), ed.doc.world().objects.len()), (1, 3));
+        ed.finish_road();
+        assert!(ed.road_points.is_empty() && ed.doc.undo_label() != Some("Weg|Road"));
+    }
 
     #[test]
     fn dead_processes_do_not_hide_backups() {

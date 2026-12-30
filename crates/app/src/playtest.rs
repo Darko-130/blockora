@@ -7,6 +7,7 @@ use crate::physics::{DT, EYE, Input, Physics};
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use blockora_core::MarkerKind;
 use std::time::{Duration, Instant};
 
 #[derive(Resource, Default)]
@@ -35,9 +36,23 @@ impl Session {
     }
 }
 
-/// Startet dort, wo die Editor-Kamera hinschaut.
-pub fn start(ed: &mut Editor, jobs: &mut Jobs, cam: &OrbitCam) {
+/// Startet am ersten Startpunkt. Gibt es keinen oder ist `here` gesetzt,
+/// dort, wo die Editor-Kamera hinschaut.
+pub fn start(ed: &mut Editor, jobs: &mut Jobs, cam: &OrbitCam, here: bool) {
     ed.doc.commit();
+    let marker = ed.doc.world().markers.values().find(|m| m.kind == MarkerKind::Start && !here);
+    let (spawn, yaw) = match marker {
+        Some(m) => (m.position + Vec3::Y * 0.1, m.yaw.to_radians()),
+        None => (viewed_place(ed, cam), cam.yaw),
+    };
+    ed.play_yaw = yaw;
+    let world = ed.doc.world().clone();
+    jobs.spawn("Testmodus wird vorbereitet|Preparing test mode", true, move |_| {
+        Done::PhysicsReady(Box::new(Physics::build(&world, spawn)))
+    });
+}
+
+fn viewed_place(ed: &Editor, cam: &OrbitCam) -> Vec3 {
     let t = ed.doc.terrain();
     let look = cam.rotation() * Vec3::NEG_Z;
     let edge = t.half() - 2.0;
@@ -56,15 +71,11 @@ pub fn start(ed: &mut Editor, jobs: &mut Jobs, cam: &OrbitCam) {
             at.y = at.y.max(s.position.y);
         }
     }
-    let spawn = at + Vec3::Y * 0.3;
-    let world = ed.doc.world().clone();
-    jobs.spawn("Testmodus wird vorbereitet|Preparing test mode", true, move |_| {
-        Done::PhysicsReady(Box::new(Physics::build(&world, spawn)))
-    });
+    at + Vec3::Y * 0.3
 }
 
-pub fn begin(physics: Box<Physics>, cam: &OrbitCam) -> Session {
-    Session { previous: physics.feet, physics, yaw: cam.yaw, pitch: 0.0, speed: 0.0, accumulator: 0.0, respawned: None }
+pub fn begin(physics: Box<Physics>, yaw: f32) -> Session {
+    Session { previous: physics.feet, physics, yaw, pitch: 0.0, speed: 0.0, accumulator: 0.0, respawned: None }
 }
 
 pub fn update(

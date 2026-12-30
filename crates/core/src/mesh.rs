@@ -48,6 +48,15 @@ impl TriMesh {
         }
     }
 
+    /// Fügt ein anderes Netz um `offset` verschoben an.
+    pub fn append(&mut self, other: &TriMesh, offset: Vec3) {
+        let base = self.positions.len() as u32;
+        self.positions.extend(other.positions.iter().map(|p| (Vec3::from_array(*p) + offset).to_array()));
+        self.normals.extend(&other.normals);
+        self.uvs.extend(&other.uvs);
+        self.indices.extend(other.indices.iter().map(|i| i + base));
+    }
+
     /// Entfernt Eckpunkte, die kein Dreieck benutzt.
     pub fn compact(&mut self) {
         let mut remap = vec![u32::MAX; self.positions.len()];

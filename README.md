@@ -15,6 +15,11 @@ shape, scale and playability, not finished graphics. 1 unit = 1 metre.
 - **Real holes** in the terrain, in the collision too
 - **Surfaces:** water, lava, swamp and ice with height, colour and type tag
 - **Graybox objects:** cube, ramp, stairs, cylinder, wall, arch, bridge, with grid snapping
+- **Groups:** select several elements, move, rotate, scale and copy them together
+- **Your own prefabs:** save a house or tower once and place it in every project
+- **Gameplay markers:** start point, enemies, goal and trigger zones, exported as named nodes
+- **Roads:** click a line and the terrain adapts to it
+- **Measuring:** distance, slope and whether a jump is possible
 - **Random worlds** from a seed
 - **Test mode:** walk through your world as a 1.80 m tall character
 - **Undo for everything**, autosave and recovery after a crash
@@ -60,14 +65,20 @@ All shortcuts are listed in [SHORTCUTS.md](SHORTCUTS.md). F1 shows them in the a
 | Unity | without `-col` | RAW, 16-bit, 2ⁿ+1 | PNG, terrain holes resolution |
 | Unreal 5 | without `-col` | PNG, 16-bit, e.g. 1009 or 2017 | PNG, landscape resolution |
 
+Groups become parent nodes (`Group_01`). Markers become empty nodes such as `Enemy_01` with their tag,
+and are also listed in the exported `*_info.json`. For Godot, `blockora_zones.gd` turns triggers into
+`Area3D` zones.
+
 Every export comes with an `IMPORT.md` that lists the exact values for the engine.
 
-The Godot export is checked in Godot 4.7.1 for scale, heights, collision and holes. The Unity and
+The Godot export is checked in Godot 4.7.1 for scale, heights, collision, holes, groups, markers
+and trigger zones. The Unity and
 Unreal exports have not been tested in those engines yet. Feedback is welcome.
 
 ## Files
 
-- Projects: `*.blockora`
+- Projects: `*.blockora` (0.2 opens files from 0.1, but not the other way round)
+- Prefabs: `~/.local/share/blockora/prefabs/`
 - Settings: `~/.config/blockora/settings.json`
 - Autosave: `~/.local/share/blockora/autosave/`
 
@@ -85,7 +96,7 @@ packaging/build-appimage.sh                      # AppImage in dist/, add `aarch
 
 | Crate | Contents |
 |---|---|
-| `crates/core` | terrain, brushes, landforms, objects, surfaces, generator, undo, project files |
+| `crates/core` | terrain, brushes, landforms, roads, objects, surfaces, markers, prefabs, generator, undo, project files |
 | `crates/export` | GLB, heightmaps, masks, import guides |
 | `crates/app` | Bevy view, egui interface, test mode with Rapier |
 

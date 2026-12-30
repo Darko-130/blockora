@@ -7,6 +7,7 @@ use glam::{Quat, Vec2, Vec3};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 fn world() -> World {
     let mut w = World::new(256, 0.0);
@@ -26,13 +27,22 @@ fn world() -> World {
     for (i, k) in ObjectKind::ALL.into_iter().enumerate() {
         let mut o = GrayObject::new(k, Vec3::new(i as f32 * 12.0 - 40.0, 0.0, -80.0));
         o.rotation = Quat::from_rotation_y(0.5);
+        o.group = if i < 2 { 7 } else { 0 };
         w.objects.insert(100 + i as u32, o);
+    }
+    for (i, k) in MarkerKind::ALL.into_iter().enumerate() {
+        let mut m = Marker::new(k, Vec3::new(i as f32 * 5.0, 2.0, 30.0));
+        m.yaw = 90.0;
+        m.group = if k == MarkerKind::Enemy { 7 } else { 0 };
+        w.markers.insert(200 + i as u32, m);
     }
     w
 }
 
 fn run(engine: Engine, res: usize) -> (PathBuf, ExportReport) {
-    let dir = std::env::temp_dir().join(format!("blockora-export-{}-{engine:?}-{res}", std::process::id()));
+    static RUNS: AtomicU32 = AtomicU32::new(0);
+    let n = RUNS.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("blockora-export-{}-{n}", std::process::id()));
     let opt = ExportOptions {
         engine,
         directory: dir.clone(),
@@ -56,10 +66,15 @@ fn load(r: &ExportReport) -> BTreeMap<String, Triangles> {
     let g = gltf::Gltf::from_slice(&bytes).unwrap();
     let bin = g.blob.clone().unwrap();
     let mut out = BTreeMap::new();
+    // Gruppen verschieben ihre Mitglieder.
+    let shift: BTreeMap<usize, Vec3> = g
+        .nodes()
+        .flat_map(|p| p.children().map(move |c| (c.index(), Vec3::from_array(p.transform().decomposed().0))))
+        .collect();
     for n in g.nodes().filter(|n| n.mesh().is_some()) {
         let (t, q, s) = n.transform().decomposed();
         assert_eq!(s, [1.0; 3]);
-        let (t, q) = (Vec3::from_array(t), Quat::from_array(q));
+        let (t, q) = (Vec3::from_array(t) + shift[&n.index()], Quat::from_array(q));
         let p = n.mesh().unwrap().primitives().next().unwrap();
         let rd = p.reader(|_| Some(&bin));
         let v: Vec<Vec3> = rd.read_positions().unwrap().map(|p| q * Vec3::from_array(p) + t).collect();
@@ -70,6 +85,28 @@ fn load(r: &ExportReport) -> BTreeMap<String, Triangles> {
         assert!(n.extras().is_some());
     }
     out
+}
+
+#[test]
+fn groups_and_markers() {
+    let (dir, r) = run(Engine::Godot, 0);
+    let g = gltf::Gltf::from_slice(&fs::read(r.folder.join("Test_Welt.glb")).unwrap()).unwrap();
+    let find = |n: &str| g.nodes().find(|x| x.name() == Some(n)).unwrap();
+    let names: Vec<_> = find("Group_01").children().map(|c| c.name().unwrap().to_owned()).collect();
+    assert_eq!(names, ["Cube_01-col", "Ramp_01-col", "Enemy_01"]);
+    assert_eq!(find("Markers").children().count(), 3);
+    // Position in der Welt trotz Gruppe unverändert.
+    let at = |n: &str| Vec3::from_array(find(n).transform().decomposed().0);
+    assert!((at("Group_01") + at("Enemy_01") - Vec3::new(5.0, 2.0, 30.0)).length() < 1e-4);
+    assert!((at("Group_01") + at("Cube_01-col") - Vec3::new(-40.0, 0.0, -80.0)).length() < 1e-4);
+    let extras: serde_json::Value = serde_json::from_str(find("Trigger_01").extras().as_ref().unwrap().get()).unwrap();
+    assert_eq!(extras["size"], serde_json::json!([4.0, 3.0, 4.0]));
+    assert!(r.files.contains(&"blockora_zones.gd".to_owned()));
+    let info: serde_json::Value =
+        serde_json::from_slice(&fs::read(r.folder.join("Test_Welt_info.json")).unwrap()).unwrap();
+    assert_eq!(info["markers"].as_array().unwrap().len(), 4);
+    assert_eq!(info["markers"][1]["position"], serde_json::json!([5.0, 2.0, 30.0]));
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

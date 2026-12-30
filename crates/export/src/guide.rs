@@ -9,14 +9,79 @@ pub enum Language {
     English,
 }
 
-pub fn text(opt: &ExportOptions, name: &str, cells: usize, map: Option<&Heightmap>, terrain_mesh: bool) -> String {
+pub fn text(
+    opt: &ExportOptions,
+    name: &str,
+    cells: usize,
+    map: Option<&Heightmap>,
+    terrain_mesh: bool,
+    markers: bool,
+) -> String {
     let de = opt.language == Language::German;
-    match (opt.engine, map) {
+    let mut text = match (opt.engine, map) {
         (Engine::Unity, Some(m)) => unity(de, name, cells, m, terrain_mesh),
         (Engine::Unreal, Some(m)) => unreal(de, name, m, terrain_mesh),
         _ => godot(de, name),
+    };
+    if markers {
+        text += &marker_text(de, opt.engine, name);
     }
+    text
 }
+
+fn marker_text(de: bool, engine: Engine, n: &str) -> String {
+    let mut s = if de {
+        format!(
+            "\n## Spielmarker\n\n\
+Startpunkte, Gegner, Ziele und Auslöser sind leere Knoten mit den Namen `Start_01`,\n`Enemy_01`, `Goal_01` und `Trigger_01`. Sie liegen unter `Markers` oder in ihrer Gruppe\nunter `Groups`. Position und Drehung sind gesetzt, die Blickrichtung ist die lokale\n-Z-Achse der GLB. `{n}_info.json` enthält alle Marker zusätzlich als Liste mit Tag,\nPosition und Größe.\n"
+        )
+    } else {
+        format!(
+            "\n## Gameplay markers\n\n\
+Start points, enemies, goals and triggers are empty nodes named `Start_01`, `Enemy_01`,\n`Goal_01` and `Trigger_01`. They are below `Markers`, or in their group below `Groups`.\nPosition and rotation are set, the facing direction is the local -Z axis of the GLB.\n`{n}_info.json` also lists all markers with tag, position and size.\n"
+        )
+    };
+    if engine == Engine::Godot {
+        s += if de {
+            "\nBeispiel: `player.global_transform = $Welt.find_child(\"Start_01\").global_transform`\n\n\
+Auslöser werden mit `blockora_zones.gd` zu echten Zonen: das Skript an den eingefügten\nWelt-Knoten hängen und das Signal `zone_entered(tag, body)` verbinden.\n"
+        } else {
+            "\nExample: `player.global_transform = $World.find_child(\"Start_01\").global_transform`\n\n\
+`blockora_zones.gd` turns triggers into real zones: attach the script to the world node in\nyour scene and connect the signal `zone_entered(tag, body)`.\n"
+        };
+    }
+    s
+}
+
+/// Liegt dem Godot-Export bei, sobald es Auslöser gibt.
+pub const ZONES_SCRIPT: &str = r#"extends Node3D
+## Turns the trigger markers of a Blockora export into Area3D zones.
+## Attach this script to the instanced world and connect the signals.
+
+signal zone_entered(tag: String, body: Node3D)
+signal zone_exited(tag: String, body: Node3D)
+
+
+func _ready() -> void:
+	for marker: Node3D in find_children("Trigger_*", "Node3D", true, false):
+		var info: Dictionary = marker.get_meta("extras", {})
+		if not info.has("size"):
+			continue
+		var tag: String = info.get("tag", "")
+		var size := Vector3(info["size"][0], info["size"][1], info["size"][2])
+		var shape := CollisionShape3D.new()
+		shape.shape = BoxShape3D.new()
+		shape.shape.size = size
+		shape.position.y = size.y / 2.0
+		var area := Area3D.new()
+		area.add_child(shape)
+		# The ground and other static bodies are always inside, so they do not count.
+		area.body_entered.connect(func(body: Node3D) -> void:
+			if not body is StaticBody3D: zone_entered.emit(tag, body))
+		area.body_exited.connect(func(body: Node3D) -> void:
+			if not body is StaticBody3D: zone_exited.emit(tag, body))
+		marker.add_child(area)
+"#;
 
 fn godot(de: bool, n: &str) -> String {
     if de {
@@ -68,7 +133,7 @@ fn unity(de: bool, n: &str, cells: usize, m: &Heightmap, mesh: bool) -> String {
 ## Objekte und Flächen (GLB)\n\n\
 1. Im Package Manager `com.unity.cloud.gltfast` installieren.\n\
 2. `{n}.glb` nach `Assets` kopieren und bei (0, 0, 0) in die Szene ziehen.\n   glTFast rechnet die Achsen selbst um. 1 Einheit = 1 m.\n\
-3. Kollision: die Kinder von `Objects` (und `Ice`) auswählen und `Mesh Collider` hinzufügen.\n   Wasser, Lava und Sumpf ohne Collider lassen.\n{hint}\n\
+3. Kollision: die Meshes unter `Objects`, `Groups` und `Ice` auswählen und `Mesh Collider`\n   hinzufügen. Wasser, Lava und Sumpf ohne Collider lassen.\n{hint}\n\
 ## Terrain (Heightmap)\n\n\
 1. GameObject > 3D Object > Terrain anlegen, Position ({p}, {lo}, {p}).\n\
 2. Terrain-Einstellungen > Import Raw: `{n}_heightmap.raw`\n\n\
@@ -88,7 +153,7 @@ In Unity mit `Paint Holes` nachzeichnen oder dieses Skript nach `Assets/Editor` 
 ## Objects and surfaces (GLB)\n\n\
 1. Install `com.unity.cloud.gltfast` in the Package Manager.\n\
 2. Copy `{n}.glb` to `Assets` and drag it into the scene at (0, 0, 0).\n   glTFast converts the axes. 1 unit = 1 m.\n\
-3. Collision: select the children of `Objects` (and `Ice`) and add a `Mesh Collider`.\n   Leave water, lava and swamp without colliders.\n{hint}\n\
+3. Collision: select the meshes below `Objects`, `Groups` and `Ice` and add a\n   `Mesh Collider`. Leave water, lava and swamp without colliders.\n{hint}\n\
 ## Terrain (heightmap)\n\n\
 1. Create GameObject > 3D Object > Terrain at position ({p}, {lo}, {p}).\n\
 2. Terrain settings > Import Raw: `{n}_heightmap.raw`\n\n\

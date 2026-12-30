@@ -1540,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "blockora"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -1554,7 +1554,7 @@ dependencies = [
 
 [[package]]
 name = "blockora-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "glam 0.33.12",
@@ -1567,7 +1567,7 @@ dependencies = [
 
 [[package]]
 name = "blockora-export"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blockora-core",
  "glam 0.33.12",

@@ -27,7 +27,7 @@ use bevy_egui::egui::{
     self, Align, Align2, Button, CentralPanel, Color32, Context, CornerRadius, DragValue, Frame, Key, Layout, Margin,
     Modifiers, Panel, Rect, RichText, ScrollArea, Stroke, UiBuilder,
 };
-use blockora_core::{LandformKind, ObjectKind, SurfaceKind};
+use blockora_core::{LandformKind, MarkerKind, ObjectKind, SurfaceKind};
 
 /// Alles, was Bedienelemente lesen und ändern dürfen.
 pub struct Cx<'a> {
@@ -87,7 +87,7 @@ pub fn draw(
         status(ui, &mut cx, preview.cursor, fps);
     });
     let side = Frame::new().fill(theme::PANEL);
-    Panel::left("tools").exact_size(222.0).resizable(false).frame(side).show(&mut root, |ui| {
+    Panel::left("tools").exact_size(248.0).resizable(false).frame(side).show(&mut root, |ui| {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| tools::show(ui, &mut cx));
         });
@@ -226,8 +226,11 @@ fn menu(ui: &mut egui::Ui, cx: &mut Cx) {
                 cx.ed.show_export(cx.set);
             }
             let test = widgets::labeled(ui, icons::PLAY, lang.t("Testen|Test"), false, idle);
-            if test.on_hover_text("F5").clicked() {
-                playtest::start(cx.ed, cx.jobs, cx.cam);
+            if test
+                .on_hover_text(lang.t("F5, mit Umschalt an der Kameraposition|F5, with Shift at the camera position"))
+                .clicked()
+            {
+                playtest::start(cx.ed, cx.jobs, cx.cam, ui.input(|i| i.modifiers.shift));
             }
             let mark = if cx.ed.doc.is_modified() { " •" } else { "" };
             let name = format!("{}{mark}", cx.ed.display_name(cx.set));
@@ -325,8 +328,12 @@ fn shortcuts(ctx: &Context, cx: &mut Cx, keys: &ButtonInput<KeyCode>, looking: b
     if hit(Modifiers::NONE, Key::Escape) {
         if dragging {
             cx.ed.cancel_drag();
-        } else if cx.ed.selection.is_some() {
-            cx.ed.selection = None;
+        } else if !cx.ed.road_points.is_empty() {
+            cx.ed.road_points.clear();
+        } else if cx.ed.measured.is_some() {
+            cx.ed.measured = None;
+        } else if !cx.ed.selection.is_empty() {
+            cx.ed.selection.clear();
         } else {
             cx.ed.set_tool(Tool::Select);
         }
@@ -360,14 +367,35 @@ fn shortcuts(ctx: &Context, cx: &mut Cx, keys: &ButtonInput<KeyCode>, looking: b
     if hit(Modifiers::CTRL, Key::D) {
         cx.ed.duplicate_selection();
     }
+    if hit(Modifiers::CTRL, Key::A) {
+        cx.ed.select_all();
+    }
+    if hit(ctrl_shift, Key::G) {
+        cx.ed.ungroup_selection();
+    } else if hit(Modifiers::CTRL, Key::G) {
+        cx.ed.group_selection();
+    }
+    if cx.ed.tool == Tool::Road {
+        if hit(Modifiers::NONE, Key::Enter) {
+            cx.ed.finish_road();
+        }
+        if hit(Modifiers::NONE, Key::Backspace) {
+            cx.ed.road_points.pop();
+        }
+    }
+    if hit(Modifiers::NONE, Key::M) {
+        cx.ed.set_tool(Tool::Measure);
+    }
     if hit(Modifiers::NONE, Key::Delete) {
         cx.ed.delete_selection();
     }
     if hit(Modifiers::NONE, Key::End) {
         cx.ed.drop_to_ground();
     }
-    if hit(Modifiers::NONE, Key::F5) {
-        playtest::start(cx.ed, cx.jobs, cx.cam);
+    if hit(Modifiers::SHIFT, Key::F5) {
+        playtest::start(cx.ed, cx.jobs, cx.cam, true);
+    } else if hit(Modifiers::NONE, Key::F5) {
+        playtest::start(cx.ed, cx.jobs, cx.cam, false);
     }
     if hit(Modifiers::NONE, Key::X) {
         cx.set.snap = !cx.set.snap;
@@ -385,7 +413,7 @@ fn shortcuts(ctx: &Context, cx: &mut Cx, keys: &ButtonInput<KeyCode>, looking: b
         set_gizmo(cx, GizmoMode::Rotate);
     }
     if hit(Modifiers::NONE, Key::R) {
-        if matches!(cx.ed.tool, Tool::Object(_)) {
+        if matches!(cx.ed.tool, Tool::Object(_) | Tool::Marker(_) | Tool::Prefab) {
             let turned = cx.ed.object_yaw + if cx.set.snap { cx.set.angle_snap } else { 15.0 };
             cx.ed.object_yaw = if turned > 180.0 { turned - 360.0 } else { turned };
         } else {
@@ -405,7 +433,7 @@ fn shortcuts(ctx: &Context, cx: &mut Cx, keys: &ButtonInput<KeyCode>, looking: b
     // Umschaltzustand aus dem Ereignis selbst, damit auch bei niedriger Bildrate
     // nichts verloren geht. Umschalt + Ziffer liefert je nach Layout ein Sonderzeichen,
     // deshalb zählt dafür die Tastenposition.
-    const DIGITS: [(Key, KeyCode); 8] = [
+    const DIGITS: [(Key, KeyCode); 9] = [
         (Key::Num1, KeyCode::Digit1),
         (Key::Num2, KeyCode::Digit2),
         (Key::Num3, KeyCode::Digit3),
@@ -414,6 +442,7 @@ fn shortcuts(ctx: &Context, cx: &mut Cx, keys: &ButtonInput<KeyCode>, looking: b
         (Key::Num6, KeyCode::Digit6),
         (Key::Num7, KeyCode::Digit7),
         (Key::Num8, KeyCode::Digit8),
+        (Key::Num9, KeyCode::Digit9),
     ];
     let event = ctx.input(|i| {
         i.events.iter().rev().find_map(|e| match e {
@@ -433,7 +462,10 @@ fn shortcuts(ctx: &Context, cx: &mut Cx, keys: &ButtonInput<KeyCode>, looking: b
             (false, false, false) => tools::BRUSHES.get(n).copied(),
             (true, false, false) => LandformKind::ALL.get(n).map(|k| Tool::Form(*k)),
             (false, true, false) => ObjectKind::ALL.get(n).map(|k| Tool::Object(*k)),
-            (false, false, true) => SurfaceKind::ALL.get(n).map(|k| Tool::Surface(*k)),
+            (false, false, true) => {
+                let marker = || MarkerKind::ALL.get(n.checked_sub(SurfaceKind::ALL.len())?).map(|k| Tool::Marker(*k));
+                SurfaceKind::ALL.get(n).map(|k| Tool::Surface(*k)).or_else(marker)
+            }
             _ => None,
         };
         if let Some(t) = tool {
@@ -467,5 +499,14 @@ fn play_hud(ctx: &Context, s: &Session, lang: Lang) {
         let text = format!("{}   Tag: {tag}", lang.t(i18n::surface(*kind)));
         let light = Color32::from_rgb(r.saturating_add(60), g.saturating_add(60), b.saturating_add(60));
         label(rect.center_top() + egui::vec2(0.0, 20.0), Align2::CENTER_TOP, text, light);
+    }
+    if let Some((kind, tag)) = &s.physics.zone {
+        let [r, g, b] = kind.color();
+        let text = match kind {
+            MarkerKind::Goal => format!("{}   Tag: {tag}", lang.t("Ziel erreicht|Goal reached")),
+            _ => format!("{}   Tag: {tag}", lang.t(i18n::marker(*kind))),
+        };
+        let light = Color32::from_rgb(r.saturating_add(40), g.saturating_add(40), b.saturating_add(20));
+        label(rect.center_top() + egui::vec2(0.0, 58.0), Align2::CENTER_TOP, text, light);
     }
 }

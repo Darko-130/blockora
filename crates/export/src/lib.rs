@@ -102,6 +102,20 @@ struct Info<'a> {
     height_max_m: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     heightmap: Option<&'a heightmap::Heightmap>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    markers: Vec<MarkerInfo<'a>>,
+}
+
+/// Marker in Weltkoordinaten der GLB: Meter, Y oben, Drehung um Y in Grad.
+#[derive(Serialize)]
+struct MarkerInfo<'a> {
+    name: String,
+    r#type: &'static str,
+    tag: &'a str,
+    position: [f32; 3],
+    yaw_deg: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size: Option<[f32; 3]>,
 }
 
 /// Macht aus einem Projektnamen einen überall gültigen Dateinamen.
@@ -177,9 +191,23 @@ pub fn export(
         height_min_m: lo,
         height_max_m: hi,
         heightmap: map.as_ref(),
+        markers: glb::named_markers(world)
+            .map(|(name, m)| MarkerInfo {
+                name,
+                r#type: m.kind.default_tag(),
+                tag: &m.tag,
+                position: m.position.to_array(),
+                yaw_deg: m.yaw,
+                size: m.kind.is_zone().then(|| m.size.to_array()),
+            })
+            .collect(),
     };
+    let zones = world.markers.values().any(|m| m.kind.is_zone());
+    if zones && opt.engine == Engine::Godot {
+        write("blockora_zones.gd".to_owned(), guide::ZONES_SCRIPT.as_bytes())?;
+    }
     write(format!("{name}_info.json"), &serde_json::to_vec_pretty(&info)?)?;
-    let text = guide::text(opt, &name, t.cells(), map.as_ref(), with_terrain);
+    let text = guide::text(opt, &name, t.cells(), map.as_ref(), with_terrain, !world.markers.is_empty());
     write("IMPORT.md".to_owned(), text.as_bytes())?;
     progress(1.0);
     Ok(ExportReport { folder, files, triangles: glb.triangles })
